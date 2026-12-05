@@ -20,6 +20,8 @@ using UnityEngine.Networking;
 public class InventoryManager : MonoBehaviour
 {
     public static InventoryManager Instance { get; private set; }
+    public static event Action<string, int> OnItemAdded;
+    public static event Action<string, int> OnItemCrafted;
 
     [System.Serializable]
     public class SlotItem
@@ -45,6 +47,7 @@ public class InventoryManager : MonoBehaviour
 
     public class RecipeDefinition
     {
+        public string recipeId;
         public string resultId;
         public int resultQuantity;
         public string recipeName;
@@ -53,8 +56,9 @@ public class InventoryManager : MonoBehaviour
         public string[] pattern; // 9 phần tử đại diện cho 3x3
         public Dictionary<string, int> requiredItems;
 
-        public RecipeDefinition(string resId, int resQty, string name, string stats, string desc, string[] pat, Dictionary<string, int> req)
+        public RecipeDefinition(string resId, int resQty, string name, string stats, string desc, string[] pat, Dictionary<string, int> req, string recId = "")
         {
+            recipeId = string.IsNullOrEmpty(recId) ? ("RECIPE_" + resId.ToUpperInvariant()) : recId;
             resultId = resId;
             resultQuantity = resQty;
             recipeName = name;
@@ -110,6 +114,7 @@ public class InventoryManager : MonoBehaviour
     [Header("4. Cấu Hình Backend API")]
     public string apiBaseUrl = "http://localhost:3000";
     public bool syncWithDatabase = true;
+    public bool giveStarterTestItems = false;
 
     private PlayerHealth playerHealth;
     private PlayerController playerController;
@@ -125,6 +130,10 @@ public class InventoryManager : MonoBehaviour
     private Transform cachedLeftHandBone;
     private Transform cachedLeftHandPalmBone;
     private Transform cachedSpineBone;
+    private Transform lastSearchedBoneRoot;
+    private Transform cachedSpearModelTransform;
+    private Transform cachedBackpackModelTransform;
+    private bool backendReachable = false;
     private string lastSyncedSignature = "";
 
     // Lưới chế tạo 3x3 (index = hàng * 3 + cột). Rỗng = ô trống.
@@ -140,7 +149,6 @@ public class InventoryManager : MonoBehaviour
     private int dragFromCell = -1;
 
     private static Texture2D cachedSyringeIcon;
-    private static Texture2D cachedBandageIcon;
 
     // Danh sách 5 Công Thức Chế Tạo
     public static readonly List<RecipeDefinition> AllRecipes = new List<RecipeDefinition>
@@ -374,6 +382,22 @@ public class InventoryManager : MonoBehaviour
                 name = "Búa Đá Chiến"; type = "Weapon";
                 desc = "Búa đá nặng gắn chặt vào cán gỗ. Tăng +18 Sát Thương mỗi đòn đánh uy lực!";
                 break;
+            case "serum_vial":
+                name = "Lọ Hợp Chất"; type = "Quest";
+                desc = "Lọ hợp chất huyết thanh phát sáng dùng để pha chế Lõi Kích Hoạt trong Máy Ly Tâm.";
+                break;
+            case "catalyst_core":
+                name = "Lõi Kích Hoạt (Catalyst Core)"; type = "Quest";
+                desc = "Lõi năng lượng huyết thanh ổn định áp suất. Dùng để mở cổng và lắp vào bệ Máy Phục Hồi Kích Thước (Map 7).";
+                break;
+            case "antidote_serum":
+                name = "Huyết Thanh Giải Độc"; type = "Consumable"; heal = 0f;
+                desc = "Dung dịch trung hòa độc tố sinh học nano. Giảm ngay 25% Thanh Độc Tố cho người chơi (Phím tắt nhanh: V).";
+                break;
+            case "gold_coin":
+                name = "Đồng Xu Nano"; type = "Currency"; heal = 0f;
+                desc = "Tiền tệ trong game. Dùng để mua Ống Tiêm Hồi Máu hoặc Huyết Thanh Giải Độc ngay trong Túi Đồ [B].";
+                break;
             default:
                 name = "Ống Tiêm Sinh Lực"; type = "Consumable"; heal = 30f;
                 desc = "Ống tiêm chứa dung dịch nano sinh học, hồi phục 30 HP tức thì cho cơ thể thu nhỏ.";
@@ -402,6 +426,65 @@ public class InventoryManager : MonoBehaviour
         Texture2D baked = ItemModelFactory.GetIcon(itemId);
         if (baked != null) return baked;
         return ItemModelFactory.GetFallbackIcon(itemId);
+    }
+
+    private static Texture2D cachedBandageIcon;
+
+    public static Texture2D GetBandageIconTexture()
+    {
+        if (cachedBandageIcon != null) return cachedBandageIcon;
+
+        int size = 128;
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+        tex.wrapMode = TextureWrapMode.Clamp;
+
+        float cx = size * 0.5f;
+        float cy = size * 0.5f;
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                Color col = new Color(0f, 0f, 0f, 0f);
+                float dx = x - cx;
+                float dy = y - cy;
+                float distCenter = Mathf.Sqrt(dx * dx + dy * dy);
+
+                if (distCenter < 58f)
+                {
+                    float glow = Mathf.Clamp01(1f - (distCenter / 58f));
+                    col = new Color(0.15f, 0.55f, 0.45f, glow * 0.45f);
+                }
+
+                float absX = Mathf.Abs(dx);
+                float absY = Mathf.Abs(dy);
+
+                if (absX <= 38f && absY <= 26f)
+                {
+                    float weave = Mathf.Sin(x * 0.8f) * Mathf.Cos(y * 0.8f) * 0.06f;
+                    float shade = 0.92f - (absX / 42f) * 0.15f - (absY / 30f) * 0.12f + weave;
+                    col = new Color(shade, shade * 0.98f, shade * 0.94f, 1f);
+
+                    if (absX >= 36f || absY >= 24f)
+                        col = new Color(0.78f, 0.76f, 0.72f, 1f);
+
+                    if (Mathf.Abs(dx - 12f) <= 1.2f || Mathf.Abs(dx + 12f) <= 1.2f)
+                        col = new Color(0.82f, 0.80f, 0.76f, 1f);
+
+                    bool inCrossV = Mathf.Abs(dx) <= 5.5f && Mathf.Abs(dy) <= 16f;
+                    bool inCrossH = Mathf.Abs(dx) <= 16f && Mathf.Abs(dy) <= 5.5f;
+                    if (inCrossV || inCrossH)
+                        col = new Color(0.95f, 0.18f, 0.22f, 1f);
+                }
+
+                tex.SetPixel(x, y, col);
+            }
+        }
+
+        tex.Apply();
+        cachedBandageIcon = tex;
+        return cachedBandageIcon;
     }
 
     public static Texture2D GetSyringeIconTexture()
@@ -473,80 +556,16 @@ public class InventoryManager : MonoBehaviour
         return cachedSyringeIcon;
     }
 
-    public static Texture2D GetBandageIconTexture()
-    {
-        if (cachedBandageIcon != null) return cachedBandageIcon;
-
-        int size = 128;
-        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        tex.filterMode = FilterMode.Bilinear;
-        tex.wrapMode = TextureWrapMode.Clamp;
-
-        float cx = size * 0.5f;
-        float cy = size * 0.5f;
-
-        for (int y = 0; y < size; y++)
-        {
-            for (int x = 0; x < size; x++)
-            {
-                Color col = new Color(0f, 0f, 0f, 0f);
-                float dx = x - cx;
-                float dy = y - cy;
-                float distCenter = Mathf.Sqrt(dx * dx + dy * dy);
-
-                // 1. Vong hao quang xanh ngoc y te
-                if (distCenter < 58f)
-                {
-                    float glow = Mathf.Clamp01(1f - (distCenter / 58f));
-                    col = new Color(0.15f, 0.55f, 0.45f, glow * 0.45f);
-                }
-
-                // 2. Than cuon bang gac y te hinh chu nhat bo goc
-                float absX = Mathf.Abs(dx);
-                float absY = Mathf.Abs(dy);
-
-                if (absX <= 38f && absY <= 26f)
-                {
-                    // Lop vai det trang nga
-                    float weave = Mathf.Sin(x * 0.8f) * Mathf.Cos(y * 0.8f) * 0.06f;
-                    float shade = 0.92f - (absX / 42f) * 0.15f - (absY / 30f) * 0.12f + weave;
-                    col = new Color(shade, shade * 0.98f, shade * 0.94f, 1f);
-
-                    // Vien mep bang vai
-                    if (absX >= 36f || absY >= 24f)
-                    {
-                        col = new Color(0.78f, 0.76f, 0.72f, 1f);
-                    }
-
-                    // Cac nep gap cuon bang
-                    if (Mathf.Abs(dx - 12f) <= 1.2f || Mathf.Abs(dx + 12f) <= 1.2f)
-                    {
-                        col = new Color(0.82f, 0.80f, 0.76f, 1f);
-                    }
-
-                    // 3. Dau Thap Do Y Te o giua bang gac
-                    bool inCrossV = Mathf.Abs(dx) <= 5.5f && Mathf.Abs(dy) <= 16f;
-                    bool inCrossH = Mathf.Abs(dx) <= 16f && Mathf.Abs(dy) <= 5.5f;
-                    if (inCrossV || inCrossH)
-                    {
-                        col = new Color(0.95f, 0.18f, 0.22f, 1f);
-                    }
-                }
-
-                tex.SetPixel(x, y, col);
-            }
-        }
-
-        tex.Apply();
-        cachedBandageIcon = tex;
-        return cachedBandageIcon;
-    }
-
     // =========================================================================
     // VÒNG ĐỜI
     // =========================================================================
     void Awake()
     {
+        if (Instance != null && Instance != this)
+        {
+            Destroy(this);
+            return;
+        }
         Instance = this;
         isInventoryOpen = false;
         isCraftingOpen = false;
@@ -578,8 +597,11 @@ public class InventoryManager : MonoBehaviour
         // Render sẵn Icon 2D từ chính mô hình 3D của vật phẩm (chỉ chạy 1 lần)
         ItemModelFactory.BakeAllIcons();
 
-        // Cấp phát nguyên liệu chế tạo khởi đầu cho người chơi để test thuận tiện
-        // GiveStarterMaterialsForTesting(); // Tắt tự động phát đồ để túi đồ sạch
+        // Chỉ cấp phát vật liệu test đầu game nếu bật giveStarterTestItems
+        if (giveStarterTestItems)
+        {
+            GiveStarterMaterialsForTesting();
+        }
 
         // Tải dữ liệu game từ server (items, recipes, chỉ số nhân vật/quái)
         // Không làm ảnh hưởng gameplay nếu server offline - dùng hard-code fallback
@@ -592,11 +614,12 @@ public class InventoryManager : MonoBehaviour
 
     IEnumerator LiveSyncWithBackendRoutine()
     {
-        var wait = new WaitForSecondsRealtime(4.0f);
+        var waitFast = new WaitForSecondsRealtime(6.0f);
+        var waitOffline = new WaitForSecondsRealtime(25.0f);
         while (true)
         {
-            yield return wait;
-            if (syncWithDatabase)
+            yield return backendReachable ? waitFast : waitOffline;
+            if (syncWithDatabase && backendReachable)
             {
                 yield return StartCoroutine(LoadGameDataFromServer(true));
             }
@@ -622,22 +645,31 @@ public class InventoryManager : MonoBehaviour
 
     void Update()
     {
+        if ((ProjectShrink.Shop.ShopManager.Instance != null && ProjectShrink.Shop.ShopManager.Instance.IsShopOpen)
+            || ProjectShrink.Shop.ShopNpcInteractable.IsAnyDialogueOpen
+            || ProjectShrink.Shop.WalletHistoryAndExchangeUI.IsWalletOpen)
+        {
+            return;
+        }
+
+        int tutLock = Map1QuestManager.ActiveTutorialStepLock;
+
         // Nhấn B, Tab để Bật / Tắt Túi Đồ
-        if (Input.GetKeyDown(toggleKey) || Input.GetKeyDown(altToggleKey) || Input.GetKeyDown(KeyCode.B) || Input.GetKeyDown(KeyCode.Tab))
+        if ((tutLock < 0 || tutLock == 6) && (InputCompat.GetKeyDown(toggleKey) || InputCompat.GetKeyDown(altToggleKey)))
         {
             if (isInventoryOpen && !isCraftingOpen) CloseAllWindows();
             else OpenInventoryTab();
         }
 
-        // Nhấn C để Bật / Tắt Bàn Chế Tạo 3x3
-        if (Input.GetKeyDown(craftingKey) || Input.GetKeyDown(KeyCode.C))
+        // Nhấn C để Bật / Tắt Bàn Chế Tạo
+        if ((tutLock < 0 || tutLock == 7) && InputCompat.GetKeyDown(craftingKey))
         {
             if (isInventoryOpen && isCraftingOpen) CloseAllWindows();
             else OpenCraftingTab();
         }
 
         // Phím H: Sử dụng nhanh Ống Tiêm
-        if (!isInventoryOpen && items.Count > 0 && Input.GetKeyDown(KeyCode.H))
+        if (tutLock < 0 && !isInventoryOpen && items.Count > 0 && InputCompat.GetKeyDown(KeyCode.H))
         {
             for (int i = 0; i < items.Count; i++)
             {
@@ -649,13 +681,36 @@ public class InventoryManager : MonoBehaviour
             }
         }
 
-        if (isInventoryOpen && Input.GetKeyDown(KeyCode.Escape))
+        // Phím V: Sử dụng nhanh Huyết Thanh Giải Độc (-25% Độc)
+        if (tutLock < 0 && !isInventoryOpen && items.Count > 0 && InputCompat.GetKeyDown(KeyCode.V))
+        {
+            bool foundAntidote = false;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (items[i].itemId == "antidote_serum")
+                {
+                    foundAntidote = true;
+                    UseItemAt(i);
+                    break;
+                }
+            }
+            if (!foundAntidote)
+            {
+                bool requireNpc = ProjectShrink.Shop.ShopManager.Instance == null || ProjectShrink.Shop.ShopManager.Instance.requireNpcToOpen;
+                string hint = requireNpc
+                    ? "🧪 Chưa có [Huyết Thanh Giải Độc]! Hãy đến gặp NPC Thương Nhân để mua bằng Xu (35 Xu)."
+                    : "🧪 Chưa có [Huyết Thanh Giải Độc]! Mở Túi Đồ [B] để mua bằng Xu (35 Xu).";
+                ItemPickup.ShowToast(hint);
+            }
+        }
+
+        if (tutLock < 0 && isInventoryOpen && InputCompat.GetKeyDown(KeyCode.Escape))
         {
             CloseAllWindows();
         }
 
         // Phím F5: Đồng bộ tức thì dữ liệu từ Admin Web & Backend Server
-        if (Input.GetKeyDown(KeyCode.F5))
+        if (tutLock < 0 && InputCompat.GetKeyDown(KeyCode.F5))
         {
             StartCoroutine(LoadGameDataFromServer(false, true));
         }
@@ -667,7 +722,12 @@ public class InventoryManager : MonoBehaviour
             playerController = GetComponent<PlayerController>() ?? GetComponentInParent<PlayerController>() ?? PlayerController.Instance ?? FindAnyObjectByType<PlayerController>();
         if (playerController == null) return;
 
-        if (cachedRightHandBone != null && cachedLeftHandBone != null && cachedSpineBone != null) return;
+        Transform searchRoot = playerController.transform.root != null ? playerController.transform.root : playerController.transform;
+        if (lastSearchedBoneRoot == searchRoot && (cachedRightHandBone != null || cachedLeftHandBone != null || cachedSpineBone != null))
+            return;
+        if (lastSearchedBoneRoot == searchRoot)
+            return;
+        lastSearchedBoneRoot = searchRoot;
 
         Animator anim = playerController.GetComponentInChildren<Animator>();
         if (anim == null) anim = playerController.GetComponent<Animator>();
@@ -694,7 +754,6 @@ public class InventoryManager : MonoBehaviour
             }
         }
 
-        Transform searchRoot = playerController.transform.root != null ? playerController.transform.root : playerController.transform;
         Transform[] allBones = searchRoot.GetComponentsInChildren<Transform>(true);
         for (int i = 0; i < allBones.Length; i++)
         {
@@ -702,7 +761,6 @@ public class InventoryManager : MonoBehaviour
             if (cachedRightHandBone == null && (n.EndsWith("righthand") || n.Contains("wrist_r") || n.Contains("wrist.r") || n.Contains("hand_r") || n.Contains("r_hand")))
             {
                 cachedRightHandBone = allBones[i];
-                Debug.Log($"✅ [InventoryManager] Đã gắn kết xương tay phải: {cachedRightHandBone.name}");
             }
             if (cachedRightHandPalmBone == null && (n.Contains("righthandmiddle1") || n.Contains("righthandindex1") || n.Contains("f_middle.01.r")))
             {
@@ -711,7 +769,6 @@ public class InventoryManager : MonoBehaviour
             if (cachedLeftHandBone == null && (n.EndsWith("lefthand") || n.Contains("wrist_l") || n.Contains("wrist.l") || n.Contains("hand_l") || n.Contains("l_hand")))
             {
                 cachedLeftHandBone = allBones[i];
-                Debug.Log($"✅ [InventoryManager] Đã gắn kết xương tay trái: {cachedLeftHandBone.name}");
             }
             if (cachedLeftHandPalmBone == null && (n.Contains("lefthandmiddle1") || n.Contains("lefthandindex1") || n.Contains("f_middle.01.l")))
             {
@@ -720,20 +777,23 @@ public class InventoryManager : MonoBehaviour
             if (cachedSpineBone == null && (n.Contains("chest") || n.Contains("spine2") || n.Contains("spine1") || n.Contains("spine")))
             {
                 cachedSpineBone = allBones[i];
-                Debug.Log($"✅ [InventoryManager] Đã gắn kết xương lưng/ngực: {cachedSpineBone.name}");
             }
         }
     }
 
     void LateUpdate()
     {
+        if (!isSpearEquipped && !isHammerEquipped && !isTorchEquipped && !isBackpackEquipped) return;
+
         if (playerController == null)
             playerController = GetComponent<PlayerController>() ?? GetComponentInParent<PlayerController>() ?? PlayerController.Instance ?? FindAnyObjectByType<PlayerController>();
         if (playerController == null) return;
 
         EnsureBonesCached();
 
-        // 1. Cập nhật Giáo Gai Độc nằm sát trong lòng bàn tay phải và thu nhỏ vừa vặn với nhân vật
+        float playerScaleRatio = Mathf.Max(0.5f, playerController.transform.localScale.y / 0.037831157f);
+
+        // 1. Cập nhật Giáo Gai Độc nằm sát trong lòng bàn tay phải (chuẩn giống Map 1 trên mọi Map)
         if (isSpearEquipped && equippedSpearObject != null && equippedSpearObject.activeSelf)
         {
             Transform anchor = cachedRightHandBone != null ? cachedRightHandBone : playerController.transform;
@@ -741,28 +801,29 @@ public class InventoryManager : MonoBehaviour
                 ? Vector3.Lerp(cachedRightHandBone.position, cachedRightHandPalmBone.position, 0.65f)
                 : anchor.position;
 
-            Vector3 handOffset = playerController.transform.forward * spearForwardOffset.z
+            Vector3 handOffset = (playerController.transform.forward * spearForwardOffset.z
                                + playerController.transform.right * spearForwardOffset.x
-                               + Vector3.up * spearForwardOffset.y;
+                               + Vector3.up * spearForwardOffset.y) * playerScaleRatio;
             equippedSpearObject.transform.position = palmPos + handOffset;
             equippedSpearObject.transform.rotation = playerController.transform.rotation * Quaternion.Euler(spearRotation);
+            equippedSpearObject.transform.localScale = Vector3.one * playerScaleRatio;
 
-            Transform spearModel = equippedSpearObject.transform.Find("SpearModel");
-            if (spearModel != null)
+            if (cachedSpearModelTransform != null)
             {
-                spearModel.localScale = new Vector3(0.042f, 0.056f, 0.042f) * spearSizeMultiplier;
+                cachedSpearModelTransform.localScale = new Vector3(0.042f, 0.056f, 0.042f) * spearSizeMultiplier;
             }
         }
 
-        // 2. Cập nhật Búa Đá trên lòng bàn tay phải
+        // 2. Cập nhật Búa Đá trên lòng bàn tay phải (chuẩn giống Map 1 trên mọi Map)
         if (isHammerEquipped && equippedHammerObject != null && equippedHammerObject.activeSelf)
         {
             Transform anchor = cachedRightHandBone != null ? cachedRightHandBone : playerController.transform;
             Vector3 palmPos = (cachedRightHandBone != null && cachedRightHandPalmBone != null)
                 ? Vector3.Lerp(cachedRightHandBone.position, cachedRightHandPalmBone.position, 0.65f)
                 : anchor.position;
-            equippedHammerObject.transform.position = palmPos + playerController.transform.forward * 0.001f;
+            equippedHammerObject.transform.position = palmPos + playerController.transform.forward * (0.001f * playerScaleRatio);
             equippedHammerObject.transform.rotation = playerController.transform.rotation * Quaternion.Euler(60f, 0f, 0f);
+            equippedHammerObject.transform.localScale = Vector3.one * playerScaleRatio;
         }
 
         // 3. Cập nhật Đuốc Phát Sáng trên lòng bàn tay trái
@@ -772,25 +833,26 @@ public class InventoryManager : MonoBehaviour
             Vector3 palmPos = (cachedLeftHandBone != null && cachedLeftHandPalmBone != null)
                 ? Vector3.Lerp(cachedLeftHandBone.position, cachedLeftHandPalmBone.position, 0.65f)
                 : anchor.position;
-            equippedTorchObject.transform.position = palmPos + playerController.transform.forward * 0.001f + Vector3.up * 0.002f;
+            equippedTorchObject.transform.position = palmPos + (playerController.transform.forward * 0.001f + Vector3.up * 0.002f) * playerScaleRatio;
             equippedTorchObject.transform.rotation = playerController.transform.rotation * Quaternion.Euler(20f, 0f, 0f);
+            equippedTorchObject.transform.localScale = Vector3.one * playerScaleRatio;
             if (torchLight != null)
             {
                 torchLight.intensity = 2.0f + Mathf.Sin(Time.time * 14f) * 0.18f;
             }
         }
 
-        // 4. Cập nhật Balo trên lưng nhân vật (Spine) với tỷ lệ thu nhỏ vừa khít lưng
+        // 4. Cập nhật Balo trên lưng nhân vật (Spine)
         if (isBackpackEquipped && equippedBackpackObject != null && equippedBackpackObject.activeSelf)
         {
             Transform anchor = cachedSpineBone != null ? cachedSpineBone : playerController.transform;
-            equippedBackpackObject.transform.position = anchor.position - playerController.transform.forward * 0.0042f + Vector3.up * 0.0012f;
+            equippedBackpackObject.transform.position = anchor.position + (-playerController.transform.forward * 0.0042f + Vector3.up * 0.0012f) * playerScaleRatio;
             equippedBackpackObject.transform.rotation = playerController.transform.rotation * Quaternion.Euler(0f, 180f, 0f);
+            equippedBackpackObject.transform.localScale = Vector3.one * playerScaleRatio;
 
-            Transform bpModel = equippedBackpackObject.transform.Find("BackpackModel");
-            if (bpModel != null)
+            if (cachedBackpackModelTransform != null)
             {
-                bpModel.localScale = Vector3.one * (0.020f * backpackSizeMultiplier);
+                cachedBackpackModelTransform.localScale = Vector3.one * (0.020f * backpackSizeMultiplier);
             }
         }
     }
@@ -801,6 +863,7 @@ public class InventoryManager : MonoBehaviour
         ClearDrag();
         isInventoryOpen = true;
         isCraftingOpen = false;
+        GameAudioManager.PlayUiOpen();
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         if (selectedSlotIndex < 0 && items.Count > 0) selectedSlotIndex = 0;
@@ -811,6 +874,7 @@ public class InventoryManager : MonoBehaviour
         ClearDrag();
         isInventoryOpen = true;
         isCraftingOpen = true;
+        GameAudioManager.PlayUiOpen();
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
     }
@@ -828,11 +892,13 @@ public class InventoryManager : MonoBehaviour
 
     public void CloseAllWindows()
     {
+        bool wasOpen = isInventoryOpen || isCraftingOpen;
         ReturnAllCraftingItems();
         ClearDrag();
         isInventoryOpen = false;
         isCraftingOpen = false;
         selectedSlotIndex = -1;
+        if (wasOpen) GameAudioManager.PlayUiClose();
     }
 
     private void ClearDrag()
@@ -853,6 +919,16 @@ public class InventoryManager : MonoBehaviour
             if (items[i].itemId == itemId) total += items[i].quantity;
         }
         return total;
+    }
+
+    public bool HasItem(string itemId, int minQty = 1)
+    {
+        return GetItemCount(itemId) >= minQty;
+    }
+
+    public bool RemoveItem(string itemId, int amount = 1)
+    {
+        return ConsumeItem(itemId, amount);
     }
 
     public bool ConsumeItem(string itemId, int amount = 1)
@@ -891,6 +967,7 @@ public class InventoryManager : MonoBehaviour
                 {
                     if (selectedSlotIndex < 0) selectedSlotIndex = 0;
                     OnInventoryChanged(id, toAdd, true);
+                    OnItemAdded?.Invoke(id, toAdd);
                     return true;
                 }
             }
@@ -901,6 +978,7 @@ public class InventoryManager : MonoBehaviour
             items.Add(new SlotItem(id, name, desc, quantity, heal, itemType));
             if (selectedSlotIndex < 0) selectedSlotIndex = 0;
             OnInventoryChanged(id, quantity, true);
+            OnItemAdded?.Invoke(id, quantity);
             return true;
         }
 
@@ -924,6 +1002,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "poison_thorn_spear")
         {
             EquipSpear(!isSpearEquipped);
+            GameAudioManager.PlayEquip(false, isSpearEquipped);
             ItemPickup.ShowToast(isSpearEquipped
                 ? "⚔️ Đã trang bị [Giáo Gai Độc] lên tay! (+25 Sát thương & Tăng tầm đánh)"
                 : "🛡️ Đã cất [Giáo Gai Độc] vào Túi Đồ.");
@@ -933,6 +1012,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "stone_hammer")
         {
             EquipHammer(!isHammerEquipped);
+            GameAudioManager.PlayEquip(false, isHammerEquipped);
             ItemPickup.ShowToast(isHammerEquipped
                 ? "🔨 Đã trang bị [Búa Đá Chiến] lên tay! (+18 Sát thương)"
                 : "🛡️ Đã cất [Búa Đá Chiến] vào Túi Đồ.");
@@ -942,6 +1022,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "torch")
         {
             EquipTorch(!isTorchEquipped);
+            GameAudioManager.PlayEquip(true, isTorchEquipped);
             ItemPickup.ShowToast(isTorchEquipped
                 ? "🏮 Đã cầm [Đuốc Phát Sáng]! Ánh lửa xua tan bóng tối quanh nhân vật."
                 : "🏮 Đã tắt đuốc phát sáng.");
@@ -951,6 +1032,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "backpack")
         {
             EquipBackpack(!isBackpackEquipped);
+            GameAudioManager.PlayEquip(false, isBackpackEquipped);
             ItemPickup.ShowToast(isBackpackEquipped
                 ? "🎒 Đã trang bị [Balo 24 Ô]! Dung lượng túi đồ đã tăng lên 24 Ô!"
                 : "🎒 Đã tháo Balo. Túi đồ trở về 12 Ô.");
@@ -960,6 +1042,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "ladder")
         {
             PlaceLadderInFrontOfPlayer();
+            GameAudioManager.PlayPlaceLadder();
             item.quantity--;
             OnInventoryChanged(item.itemId, 1, false);
             if (item.quantity <= 0)
@@ -976,7 +1059,34 @@ public class InventoryManager : MonoBehaviour
             OpenCraftingTab();
             if (TryAutoPlace(matId))
             {
+                GameAudioManager.PlayCraftSlotPlace();
                 ItemPickup.ShowToast($"Đã đặt 1 [{item.itemName}] vào Bàn Chế Tạo!");
+            }
+            return;
+        }
+
+        if (item.itemId == "antidote_serum")
+        {
+            if (playerHealth == null) playerHealth = FindAnyObjectByType<PlayerHealth>();
+            if (playerHealth != null)
+            {
+                if (playerHealth.currentPoison <= 0.1f)
+                {
+                    GameAudioManager.PlayPuzzleError();
+                    ItemPickup.ShowToast("✨ Cơ thể đang sạch độc tố (0% Độc), chưa cần dùng Giải Độc!");
+                    return;
+                }
+
+                playerHealth.ReducePoison(25f);
+                item.quantity--;
+                OnInventoryChanged(item.itemId, 1, false);
+                ItemPickup.ShowToast($"🧪 Đã dùng [Huyết Thanh Giải Độc]! (-25% Độc • Còn {Mathf.RoundToInt(playerHealth.currentPoison)}%)");
+
+                if (item.quantity <= 0)
+                {
+                    items.RemoveAt(index);
+                    selectedSlotIndex = -1;
+                }
             }
             return;
         }
@@ -988,6 +1098,7 @@ public class InventoryManager : MonoBehaviour
             {
                 if (playerHealth.currentHealth >= playerHealth.maxHealth)
                 {
+                    GameAudioManager.PlayPuzzleError();
                     ItemPickup.ShowToast("Lượng máu của bạn đã đầy (100 HP), chưa cần hồi phục!");
                     return;
                 }
@@ -1016,6 +1127,7 @@ public class InventoryManager : MonoBehaviour
 
         items.RemoveAt(index);
         selectedSlotIndex = -1;
+        GameAudioManager.PlayItemDiscard();
     }
 
     void OnInventoryChanged(string itemId, int qty, bool isAdd)
@@ -1038,69 +1150,7 @@ public class InventoryManager : MonoBehaviour
         }
         if (count == 0) return default;
 
-        // 1. Giáo Gai Độc: 1 cột (Gai Độc -> Mạng Nhện -> Xương Dài)
-        if (count == 3)
-        {
-            for (int c = 0; c < 3; c++)
-            {
-                if (craftGrid[c] == "poison_thorn" && craftGrid[3 + c] == "spider_silk" && craftGrid[6 + c] == "long_bone")
-                    return new CraftResult { itemId = "poison_thorn_spear", quantity = 1 };
-            }
-        }
-
-        // 2. Búa Đá: 1 cột (Đá -> Dây Thừng -> Cây Gậy)
-        if (count == 3)
-        {
-            for (int c = 0; c < 3; c++)
-            {
-                if (craftGrid[c] == "stone" && craftGrid[3 + c] == "rope" && craftGrid[6 + c] == "stick")
-                    return new CraftResult { itemId = "stone_hammer", quantity = 1 };
-            }
-        }
-
-        // 3. Đuốc Phát Sáng: Than trên, Cây Gậy dưới (trong bất kỳ cột nào, 2 ô)
-        if (count == 2)
-        {
-            for (int c = 0; c < 3; c++)
-            {
-                if (craftGrid[c] == "coal" && craftGrid[3 + c] == "stick")
-                    return new CraftResult { itemId = "torch", quantity = 4 };
-                if (craftGrid[3 + c] == "coal" && craftGrid[6 + c] == "stick")
-                    return new CraftResult { itemId = "torch", quantity = 4 };
-            }
-        }
-
-        // 4. Thang Leo: Cột (Cây Gậy, Dây Thừng hoặc Cây Gậy, Cây Gậy) hoặc chữ H (7 gậy)
-        if (count == 3)
-        {
-            for (int c = 0; c < 3; c++)
-            {
-                if (craftGrid[c] == "stick" && (craftGrid[3 + c] == "rope" || craftGrid[3 + c] == "stick") && craftGrid[6 + c] == "stick")
-                    return new CraftResult { itemId = "ladder", quantity = 2 };
-            }
-        }
-        if (count == 7)
-        {
-            bool isH = craftGrid[0] == "stick" && craftGrid[3] == "stick" && craftGrid[6] == "stick" &&
-                       craftGrid[2] == "stick" && craftGrid[5] == "stick" && craftGrid[8] == "stick" &&
-                       (craftGrid[4] == "stick" || craftGrid[4] == "rope") &&
-                       string.IsNullOrEmpty(craftGrid[1]) && string.IsNullOrEmpty(craftGrid[7]);
-            if (isH) return new CraftResult { itemId = "ladder", quantity = 4 };
-        }
-
-        // 5. Balo 24 Ô: Dây thừng hàng trên, Vải bao quanh (ít nhất 4 Vải + 1 Dây Thừng)
-        if (count >= 5 && count <= 9)
-        {
-            bool hasRopeTop = craftGrid[0] == "rope" || craftGrid[1] == "rope" || craftGrid[2] == "rope";
-            bool hasClothMid = (craftGrid[3] == "cloth" || craftGrid[5] == "cloth");
-            bool hasClothBottom = (craftGrid[6] == "cloth" || craftGrid[7] == "cloth" || craftGrid[8] == "cloth");
-            if (hasRopeTop && hasClothMid && hasClothBottom)
-            {
-                return new CraftResult { itemId = "backpack", quantity = 1 };
-            }
-        }
-
-        // 6. Khớp công thức động từ Backend / Admin Web (AllRecipes)
+        // 1. Ưu tiên khớp công thức động từ Backend / Admin Web (AllRecipes) trước tiên!
         Dictionary<string, int> gridCounts = new Dictionary<string, int>();
         for (int i = 0; i < craftGrid.Length; i++)
         {
@@ -1131,6 +1181,51 @@ public class InventoryManager : MonoBehaviour
             }
         }
 
+        // 2. Fallback mẫu xếp hình truyền thống (khi chơi Offline)
+        if (count == 3)
+        {
+            for (int c = 0; c < 3; c++)
+            {
+                if (craftGrid[c] == "poison_thorn" && craftGrid[3 + c] == "spider_silk" && craftGrid[6 + c] == "long_bone")
+                    return new CraftResult { itemId = "poison_thorn_spear", quantity = 1 };
+                if (craftGrid[c] == "stone" && craftGrid[3 + c] == "rope" && craftGrid[6 + c] == "stick")
+                    return new CraftResult { itemId = "stone_hammer", quantity = 1 };
+                if (craftGrid[c] == "stick" && (craftGrid[3 + c] == "rope" || craftGrid[3 + c] == "stick") && craftGrid[6 + c] == "stick")
+                    return new CraftResult { itemId = "ladder", quantity = 2 };
+            }
+        }
+
+        if (count == 2)
+        {
+            for (int c = 0; c < 3; c++)
+            {
+                if (craftGrid[c] == "coal" && craftGrid[3 + c] == "stick")
+                    return new CraftResult { itemId = "torch", quantity = 4 };
+                if (craftGrid[3 + c] == "coal" && craftGrid[6 + c] == "stick")
+                    return new CraftResult { itemId = "torch", quantity = 4 };
+            }
+        }
+
+        if (count == 7)
+        {
+            bool isH = craftGrid[0] == "stick" && craftGrid[3] == "stick" && craftGrid[6] == "stick" &&
+                       craftGrid[2] == "stick" && craftGrid[5] == "stick" && craftGrid[8] == "stick" &&
+                       (craftGrid[4] == "stick" || craftGrid[4] == "rope") &&
+                       string.IsNullOrEmpty(craftGrid[1]) && string.IsNullOrEmpty(craftGrid[7]);
+            if (isH) return new CraftResult { itemId = "ladder", quantity = 4 };
+        }
+
+        if (count >= 5 && count <= 9)
+        {
+            bool hasRopeTop = craftGrid[0] == "rope" || craftGrid[1] == "rope" || craftGrid[2] == "rope";
+            bool hasClothMid = (craftGrid[3] == "cloth" || craftGrid[5] == "cloth");
+            bool hasClothBottom = (craftGrid[6] == "cloth" || craftGrid[7] == "cloth" || craftGrid[8] == "cloth");
+            if (hasRopeTop && hasClothMid && hasClothBottom)
+            {
+                return new CraftResult { itemId = "backpack", quantity = 1 };
+            }
+        }
+
         return default;
     }
 
@@ -1147,6 +1242,7 @@ public class InventoryManager : MonoBehaviour
             {
                 string rName, rDesc, rType; float rH;
                 GetItemDefinition(kvp.Key, out rName, out rDesc, out rH, out rType);
+                GameAudioManager.PlayPuzzleError();
                 ItemPickup.ShowToast($"⚠️ Thiếu nguyên liệu: Cần x{kvp.Value} {rName}!");
                 return false;
             }
@@ -1168,6 +1264,7 @@ public class InventoryManager : MonoBehaviour
             }
         }
 
+        GameAudioManager.PlayCraftSlotPlace();
         ItemPickup.ShowToast($"⚡ Đã tự động xếp công thức [{recipe.recipeName}]!");
         return true;
     }
@@ -1229,11 +1326,14 @@ public class InventoryManager : MonoBehaviour
 
         if (!AddItemById(res.itemId, res.quantity))
         {
+            GameAudioManager.PlayPuzzleError();
             ItemPickup.ShowToast("⚠️ Túi đồ đã đầy, không thể nhận vật phẩm chế tạo!");
             return;
         }
 
+        GameAudioManager.PlayCraftSuccess();
         for (int i = 0; i < craftGrid.Length; i++) craftGrid[i] = null;
+        OnItemCrafted?.Invoke(res.itemId, res.quantity);
 
         string rn, rd, rt; float rh;
         GetItemDefinition(res.itemId, out rn, out rd, out rh, out rt);
@@ -1261,6 +1361,10 @@ public class InventoryManager : MonoBehaviour
         {
             ItemPickup.ShowToast($"🪜 CHẾ TẠO THÀNH CÔNG [{rn.ToUpper()}] (x{res.quantity})! Đặt xuống đất và bấm [W] để leo lên cao!");
         }
+        else
+        {
+            ItemPickup.ShowToast($"✨ CHẾ TẠO THÀNH CÔNG [{rn.ToUpper()}] (x{res.quantity})!");
+        }
     }
 
     private void HandleCraftDrop(Vector2 mp)
@@ -1287,20 +1391,27 @@ public class InventoryManager : MonoBehaviour
                 string other = craftGrid[target];
                 craftGrid[target] = id;
                 craftGrid[fromCell] = string.IsNullOrEmpty(other) ? null : other;
+                GameAudioManager.PlayCraftSlotPlace();
             }
             else
             {
                 ReturnCellToInventory(fromCell);
+                GameAudioManager.PlayCraftSlotPlace();
             }
         }
         else if (target >= 0)
         {
             if (string.IsNullOrEmpty(craftGrid[target]))
             {
-                if (ConsumeItem(id, 1)) craftGrid[target] = id;
+                if (ConsumeItem(id, 1))
+                {
+                    craftGrid[target] = id;
+                    GameAudioManager.PlayCraftSlotPlace();
+                }
             }
             else
             {
+                GameAudioManager.PlayPuzzleError();
                 ItemPickup.ShowToast("Ô chế tạo này đã có vật phẩm! Bấm vào ô để lấy ra.");
             }
         }
@@ -1328,9 +1439,11 @@ public class InventoryManager : MonoBehaviour
 
         EnsureBonesCached();
         equippedSpearObject = new GameObject("Equipped_PoisonThornSpear");
+        DontDestroyOnLoad(equippedSpearObject);
         GameObject model = ItemModelFactory.BuildSpear();
         model.name = "SpearModel";
         model.transform.SetParent(equippedSpearObject.transform, false);
+        cachedSpearModelTransform = model.transform;
 
         // Kích thước giáo thu nhỏ chuẩn tỷ lệ với nhân vật tí hon (cao ~6.8cm)
         float spearBaseScale = 0.042f;
@@ -1359,6 +1472,7 @@ public class InventoryManager : MonoBehaviour
 
         EnsureBonesCached();
         equippedHammerObject = new GameObject("Equipped_StoneHammer");
+        DontDestroyOnLoad(equippedHammerObject);
         GameObject model = ItemModelFactory.BuildStoneHammer();
         model.name = "HammerModel";
         model.transform.SetParent(equippedHammerObject.transform, false);
@@ -1367,23 +1481,60 @@ public class InventoryManager : MonoBehaviour
         model.transform.localRotation = Quaternion.identity;
     }
 
+    public void RebindPlayerAndRefreshHands(PlayerController pc)
+    {
+        if (pc != null) playerController = pc;
+        lastSearchedBoneRoot = null;
+        cachedRightHandBone = null;
+        cachedRightHandPalmBone = null;
+        cachedLeftHandBone = null;
+        cachedLeftHandPalmBone = null;
+        cachedSpineBone = null;
+        EnsureBonesCached();
+    }
+
     public void EquipTorch(bool equip)
     {
         isTorchEquipped = equip;
         if (!equip)
         {
-            if (equippedTorchObject != null) equippedTorchObject.SetActive(false);
+            if (torchLight != null) torchLight.enabled = false;
+            if (equippedTorchObject != null)
+            {
+                Light[] lights = equippedTorchObject.GetComponentsInChildren<Light>(true);
+                for (int i = 0; i < lights.Length; i++)
+                {
+                    if (lights[i] != null) lights[i].enabled = false;
+                }
+                equippedTorchObject.SetActive(false);
+            }
+            // Tắt/xóa triệt để đèn PlayerTorchAuraLight gắn trên thân nhân vật
+            Transform pRoot = playerController != null ? playerController.transform : (PlayerController.Instance != null ? PlayerController.Instance.transform : null);
+            if (pRoot != null)
+            {
+                Light[] pLights = pRoot.GetComponentsInChildren<Light>(true);
+                for (int i = 0; i < pLights.Length; i++)
+                {
+                    if (pLights[i] != null && (pLights[i].name.Contains("Torch") || pLights[i].name.Contains("Aura")))
+                    {
+                        pLights[i].enabled = false;
+                        Destroy(pLights[i].gameObject);
+                    }
+                }
+            }
             return;
         }
 
         if (equippedTorchObject != null)
         {
             equippedTorchObject.SetActive(true);
+            if (torchLight != null) torchLight.enabled = true;
             return;
         }
 
         EnsureBonesCached();
         equippedTorchObject = new GameObject("Equipped_Torch");
+        DontDestroyOnLoad(equippedTorchObject);
         GameObject model = ItemModelFactory.BuildTorch();
         model.name = "TorchModel";
         model.transform.SetParent(equippedTorchObject.transform, false);
@@ -1421,9 +1572,11 @@ public class InventoryManager : MonoBehaviour
 
         EnsureBonesCached();
         equippedBackpackObject = new GameObject("Equipped_Backpack");
+        DontDestroyOnLoad(equippedBackpackObject);
         GameObject model = ItemModelFactory.BuildBackpack();
         model.name = "BackpackModel";
         model.transform.SetParent(equippedBackpackObject.transform, false);
+        cachedBackpackModelTransform = model.transform;
         model.transform.localScale = Vector3.one * (0.020f * backpackSizeMultiplier);
         model.transform.localPosition = Vector3.zero;
         model.transform.localRotation = Quaternion.identity;
@@ -1464,7 +1617,8 @@ public class InventoryManager : MonoBehaviour
     // =========================================================================
     void OnGUI()
     {
-        // HUD buttons and inventory always receive GUI events
+        if (!isInventoryOpen && items.Count == 0 && !isSpearEquipped && !isHammerEquipped && !isTorchEquipped) return;
+        if (!isInventoryOpen && Event.current.type != EventType.Repaint) return;
 
         EnsureGuiStylesInitialized();
 
@@ -1510,6 +1664,15 @@ public class InventoryManager : MonoBehaviour
         {
             OpenCraftingTab();
         }
+
+        // Huy hiệu Tiền Tệ (Xu) nổi bật ngay trên thanh tiêu đề cửa sổ Túi Đồ / Chế Tạo
+        Rect coinHeaderRect = new Rect(winX + 628f, winY + 12f, 256f, 38f);
+        GUI.color = new Color(0.18f, 0.14f, 0.05f, 0.96f);
+        GUI.DrawTexture(coinHeaderRect, Texture2D.whiteTexture);
+        GUI.color = new Color(1f, 0.84f, 0.24f, 0.92f);
+        GUI.Box(coinHeaderRect, "");
+        GUI.color = Color.white;
+        GUI.Label(coinHeaderRect, $"🪙 TIỀN TỆ: {PlayerHealth.Coins} XU", s_craftHeaderStyle);
 
         GUI.backgroundColor = new Color(0.85f, 0.22f, 0.22f, 1f);
         if (GUI.Button(new Rect(winX + winWidth - 54f, winY + 12f, 42f, 38f), "✖", s_closeBtnStyle))
@@ -1588,6 +1751,7 @@ public class InventoryManager : MonoBehaviour
 
             if (GUI.Button(slotRect, "", GUIStyle.none))
             {
+                GameAudioManager.PlayClick();
                 selectedSlotIndex = (i < items.Count) ? i : -1;
             }
         }
@@ -1618,13 +1782,15 @@ public class InventoryManager : MonoBehaviour
             GUI.Label(new Rect(detailX + 110f, detailY + 14f, detailW - 120f, 40f), sel.itemName, s_selTitleStyle);
             GUI.Label(new Rect(detailX + 110f, detailY + 54f, detailW - 120f, 22f), $"Số lượng: <color=#ffdd44>x{sel.quantity}</color>", s_statStyle);
 
-            string effectLine = sel.type == "Weapon"
-                ? (sel.itemId == "poison_thorn_spear" ? "Sát thương: <color=#55ff88>+25 DMG & Tầm đánh xa</color>" : "Sát thương: <color=#55ff88>+18 DMG</color>")
-                : (sel.type == "Tool"
-                    ? "<color=#55ddff>Công cụ tiện ích</color>"
-                    : (sel.type == "Material" ? "Loại: <color=#ffcc44>Nguyên liệu Chế Tạo</color>" : $"Hồi phục: <color=#55ff88>+{sel.healAmount} HP</color>"));
+            string effectLine = sel.itemId == "antidote_serum"
+                ? "Tác dụng: <color=#d884ff>-25% Thanh Độc Tố</color>"
+                : (sel.type == "Weapon"
+                    ? (sel.itemId == "poison_thorn_spear" ? "Sát thương: <color=#55ff88>+25 DMG & Tầm đánh xa</color>" : "Sát thương: <color=#55ff88>+18 DMG</color>")
+                    : (sel.type == "Tool"
+                        ? "<color=#55ddff>Công cụ tiện ích</color>"
+                        : (sel.type == "Material" ? "Loại: <color=#ffcc44>Nguyên liệu Chế Tạo</color>" : $"Hồi phục: <color=#55ff88>+{sel.healAmount} HP</color>")));
             GUI.Label(new Rect(detailX + 110f, detailY + 76f, detailW - 120f, 22f), effectLine, s_statStyle);
-            GUI.Label(new Rect(detailX + 14f, detailY + 110f, detailW - 28f, 130f), sel.description, s_descStyle);
+            GUI.Label(new Rect(detailX + 14f, detailY + 106f, detailW - 28f, 120f), sel.description, s_descStyle);
 
             Color prevB = GUI.backgroundColor;
             string actionLabel = "SỬ DỤNG";
@@ -1633,13 +1799,14 @@ public class InventoryManager : MonoBehaviour
             else if (sel.itemId == "torch") actionLabel = isTorchEquipped ? "🏮 TẮT ĐUỐC PHÁT SÁNG" : "🏮 CẦM ĐUỐC PHÁT SÁNG";
             else if (sel.itemId == "backpack") actionLabel = isBackpackEquipped ? "🎒 THÁO BALO (VỀ 12 Ô)" : "🎒 TRANG BỊ BALO (24 Ô)";
             else if (sel.itemId == "ladder") actionLabel = "🪜 ĐẶT THANG LEO XUỐNG ĐẤT";
+            else if (sel.itemId == "antidote_serum") actionLabel = "🧪 DÙNG GIẢI ĐỘC (-25% ĐỘC)";
             else if (sel.type == "Material") actionLabel = "🔨 ĐƯA VÀO BÀN CHẾ TẠO";
             else if (sel.type == "Consumable") actionLabel = "💊 SỬ DỤNG (+30 HP)";
 
             GUI.backgroundColor = new Color(0.16f, 0.82f, 0.38f);
-            bool useClicked = GUI.Button(new Rect(detailX + 14f, detailY + 280f, detailW - 28f, 48f), actionLabel, s_actionBtnStyle);
+            bool useClicked = GUI.Button(new Rect(detailX + 14f, detailY + 234f, detailW - 28f, 42f), actionLabel, s_actionBtnStyle);
             GUI.backgroundColor = new Color(0.84f, 0.25f, 0.25f);
-            bool dropClicked = GUI.Button(new Rect(detailX + 14f, detailY + 342f, detailW - 28f, 42f), "🗑️ VỨT BỎ VẬT PHẨM", s_actionBtnStyle);
+            bool dropClicked = GUI.Button(new Rect(detailX + 14f, detailY + 284f, detailW - 28f, 38f), "🗑️ VỨT BỎ VẬT PHẨM", s_actionBtnStyle);
             GUI.backgroundColor = prevB;
 
             if (useClicked) UseItemAt(selectedSlotIndex);
@@ -1648,9 +1815,94 @@ public class InventoryManager : MonoBehaviour
         else
         {
             string emptyMsg = items.Count == 0
-                ? "Túi đồ hiện đang trống.\n\nHãy bấm phím C để mở Bàn Chế Tạo hoặc lại gần vật phẩm rơi ra bấm [Phím E] để nhặt!"
+                ? "Túi đồ hiện đang trống.\n\nHãy lại gần vật phẩm bấm [Phím E] để nhặt hoặc đến gặp NPC Thương Nhân để mua đồ hỗ trợ!"
                 : "Bấm chọn 1 ô đồ bên trái để xem chi tiết, trang bị hoặc sử dụng.";
-            GUI.Label(new Rect(detailX + 18f, detailY + 140f, detailW - 36f, 150f), emptyMsg, s_hintStyle);
+            GUI.Label(new Rect(detailX + 18f, detailY + 95f, detailW - 36f, 150f), emptyMsg, s_hintStyle);
+        }
+
+        // Khung Xu & Cửa Hàng (khi yêu cầu gặp NPC thì chỉ hiện thông báo, không cho mua từ xa)
+        Rect shopBox = new Rect(detailX + 10f, detailY + 334f, detailW - 20f, 86f);
+        GUI.color = new Color(0.09f, 0.12f, 0.17f, 0.98f);
+        GUI.DrawTexture(shopBox, Texture2D.whiteTexture);
+        GUI.color = new Color(1f, 0.82f, 0.24f, 0.85f);
+        GUI.Box(shopBox, "");
+        GUI.color = Color.white;
+
+        bool requireNpcForShop = ProjectShrink.Shop.ShopManager.Instance == null || ProjectShrink.Shop.ShopManager.Instance.requireNpcToOpen;
+        if (requireNpcForShop)
+        {
+            GUI.Label(new Rect(shopBox.x + 8f, shopBox.y + 4f, shopBox.width - 16f, 20f), $"🪙 {PlayerHealth.Coins:N0} XU   •   👑 {PlayerHealth.Gold:N0} ĐỒNG VÀNG", s_craftHeaderStyle);
+            GUI.Label(new Rect(shopBox.x + 8f, shopBox.y + 24f, shopBox.width - 16f, 22f), "Gặp NPC Nữ (Shop Xu) / NPC Nam (Shop VIP Vàng) bấm [E].", s_hintStyle);
+
+            Color prevWalletBg = GUI.backgroundColor;
+            GUI.backgroundColor = new Color(0.84f, 0.62f, 0.14f, 1f);
+            if (GUI.Button(new Rect(shopBox.x + 8f, shopBox.y + 50f, shopBox.width - 16f, 28f), "💼 Đổi Vàng → Xu & Xem Lịch Sử Giao Dịch [K]", s_recipeBtnStyle))
+            {
+                GUI.FocusControl(null);
+                ProjectShrink.Shop.WalletHistoryAndExchangeUI.OpenWallet(ProjectShrink.Shop.WalletUiTab.Exchange);
+            }
+            GUI.backgroundColor = prevWalletBg;
+        }
+        else
+        {
+            GUI.Label(new Rect(shopBox.x + 8f, shopBox.y + 4f, shopBox.width - 16f, 20f), $"🛒 CỬA HÀNG NANO (Đang có: {PlayerHealth.Coins} Xu)", s_craftHeaderStyle);
+
+            Color prevShopBg = GUI.backgroundColor;
+            float btnW = (shopBox.width - 24f) * 0.5f;
+            float btnY = shopBox.y + 30f;
+
+            GUI.backgroundColor = PlayerHealth.Coins >= 25 ? new Color(0.16f, 0.76f, 0.44f, 1f) : new Color(0.32f, 0.35f, 0.40f, 1f);
+            if (GUI.Button(new Rect(shopBox.x + 8f, btnY, btnW, 46f), "💊 Ống Máu\n(25 Xu)", s_recipeBtnStyle))
+            {
+                BuyShopItem("health_syringe", 25, "Ống Tiêm Sinh Lực (+30 HP)");
+            }
+
+            GUI.backgroundColor = PlayerHealth.Coins >= 35 ? new Color(0.62f, 0.28f, 0.90f, 1f) : new Color(0.32f, 0.35f, 0.40f, 1f);
+            if (GUI.Button(new Rect(shopBox.x + 16f + btnW, btnY, btnW, 46f), "🧪 Giải Độc\n(35 Xu)", s_recipeBtnStyle))
+            {
+                BuyShopItem("antidote_serum", 35, "Huyết Thanh Giải Độc (-25% Độc)");
+            }
+            GUI.backgroundColor = prevShopBg;
+        }
+    }
+
+    private void BuyShopItem(string itemId, int costCoins, string displayLabel)
+    {
+        if (ProjectShrink.Shop.ShopManager.Instance == null || ProjectShrink.Shop.ShopManager.Instance.requireNpcToOpen)
+        {
+            ItemPickup.ShowToast("⚠️ Hãy đến gặp NPC Thương Nhân để mua vật phẩm!");
+            return;
+        }
+
+        if (PlayerHealth.Coins < costCoins)
+        {
+            GameAudioManager.PlayPuzzleError();
+            ItemPickup.ShowToast($"⚠️ Không đủ tiền! Cần {costCoins} Xu (Đang có {PlayerHealth.Coins} Xu). Hãy diệt quái để kiếm thêm Xu!");
+            return;
+        }
+
+        // Kiểm tra còn chỗ trống trong túi đồ hoặc cộng dồn được không
+        bool canStack = false;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].itemId == itemId && items[i].quantity < items[i].maxStack)
+            {
+                canStack = true;
+                break;
+            }
+        }
+        if (!canStack && items.Count >= totalSlots)
+        {
+            GameAudioManager.PlayPuzzleError();
+            ItemPickup.ShowToast("⚠️ Túi đồ đã đầy! Hãy dọn bớt ô trống trước khi mua.");
+            return;
+        }
+
+        if (PlayerHealth.TrySpendCoins(costCoins))
+        {
+            AddItemById(itemId, 1);
+            GameAudioManager.PlayItemPickup();
+            ItemPickup.ShowToast($"🛒 Đã mua [{displayLabel}] với giá {costCoins} Xu!");
         }
     }
 
@@ -1660,12 +1912,12 @@ public class InventoryManager : MonoBehaviour
     private void DrawCraftingTabContent(float winX, float winY, float winWidth, float uiScale)
     {
         Event e = Event.current;
-        Vector2 mp = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / uiScale;
+        Vector2 mp = new Vector2(InputCompat.MousePosition.x, Screen.height - InputCompat.MousePosition.y) / uiScale;
         bool leftDown = e.type == EventType.MouseDown && e.button == 0;
         bool rightDown = e.type == EventType.MouseDown && e.button == 1;
         bool leftUp = e.type == EventType.MouseUp && e.button == 0;
 
-        if (e.type == EventType.Repaint && dragItemId != null && !Input.GetMouseButton(0))
+        if (e.type == EventType.Repaint && dragItemId != null && !InputCompat.GetMouseButton(0))
         {
             ClearDrag();
         }
@@ -1732,6 +1984,7 @@ public class InventoryManager : MonoBehaviour
         GUI.backgroundColor = new Color(0.75f, 0.40f, 0.20f);
         if (GUI.Button(new Rect(leftX + 10f, leftY + leftH - 42f, leftW - 20f, 32f), "🗑️ LẤY LẠI TẤT CẢ TỪ BÀN CHẾ TẠO", s_recipeBtnStyle))
         {
+            GameAudioManager.PlayClick();
             ReturnAllCraftingItems();
         }
         GUI.backgroundColor = prevB;
@@ -1839,11 +2092,15 @@ public class InventoryManager : MonoBehaviour
         GUI.Label(new Rect(rightX + 8f, rightY + 6f, rightW - 16f, 22f), "📖 SÁCH CÔNG THỨC", s_craftHeaderStyle);
         GUI.Label(new Rect(rightX + 8f, rightY + 28f, rightW - 16f, 18f), "Bấm [⚡ Xếp] để tự động đặt nguyên liệu", s_craftStatusStyle);
 
-        float cardW = rightW - 20f;
+        float cardW = rightW - 28f;
         float cardH = 68f;
-        float cardStartX = rightX + 10f;
-        float cardStartY = rightY + 50f;
+        float cardStartX = 0f;
+        float cardStartY = 0f;
+        Rect scrollViewRect = new Rect(rightX + 8f, rightY + 50f, rightW - 12f, rightH - 56f);
+        float totalContentH = Mathf.Max(scrollViewRect.height, AllRecipes.Count * (cardH + 6f) + 6f);
+        Rect scrollContentRect = new Rect(0f, 0f, cardW, totalContentH);
 
+        recipeScrollPos = GUI.BeginScrollView(scrollViewRect, recipeScrollPos, scrollContentRect);
         for (int i = 0; i < AllRecipes.Count; i++)
         {
             RecipeDefinition recipe = AllRecipes[i];
@@ -1884,7 +2141,7 @@ public class InventoryManager : MonoBehaviour
                 {
                     int mIdx = mr * 3 + mc;
                     Rect mRect = new Rect(miniBoxX + mc * (miniCell + 2f), miniBoxY + mr * (miniCell + 2f), miniCell, miniCell);
-                    bool hasMat = !string.IsNullOrEmpty(recipe.pattern[mIdx]);
+                    bool hasMat = recipe.pattern != null && mIdx < recipe.pattern.Length && !string.IsNullOrEmpty(recipe.pattern[mIdx]);
                     GUI.color = hasMat ? new Color(0.40f, 0.92f, 0.55f, 0.95f) : new Color(0.15f, 0.18f, 0.22f, 0.8f);
                     GUI.DrawTexture(mRect, Texture2D.whiteTexture);
                 }
@@ -1902,12 +2159,14 @@ public class InventoryManager : MonoBehaviour
                 AutoFillRecipe(recipe);
             }
         }
+        GUI.EndScrollView();
 
         // -------------------------------------------------------------
         // XỬ LÝ SỰ KIỆN KÉO THẢ & CHUỘT
         // -------------------------------------------------------------
         if (pressedInv >= 0 && dragItemId == null)
         {
+            GameAudioManager.PlayClick();
             dragItemId = items[pressedInv].itemId;
             dragFromInv = pressedInv;
             dragFromCell = -1;
@@ -1919,12 +2178,18 @@ public class InventoryManager : MonoBehaviour
             string quickId = items[rightPressedInv].itemId;
             if (!TryAutoPlace(quickId))
             {
+                GameAudioManager.PlayPuzzleError();
                 ItemPickup.ShowToast("Không còn ô trống trên Bàn Chế Tạo!");
+            }
+            else
+            {
+                GameAudioManager.PlayCraftSlotPlace();
             }
             e.Use();
         }
         else if (pressedCell >= 0 && dragItemId == null)
         {
+            GameAudioManager.PlayClick();
             dragItemId = craftGrid[pressedCell];
             dragFromCell = pressedCell;
             dragFromInv = -1;
@@ -1956,53 +2221,38 @@ public class InventoryManager : MonoBehaviour
 
     void DrawOwnedItemHudSlot(float virtualH)
     {
-        float boxX = 18f;
-        float boxY = virtualH - 112f;
-        float boxW = 380f;
-        float boxH = 94f;
+        float boxX = 14f;
+        float boxY = virtualH - 84f;
+        float boxW = 305f;
+        float boxH = 70f;
 
-        GUI.color = new Color(0.22f, 0.92f, 0.58f, 0.95f);
-        GUI.DrawTexture(new Rect(boxX - 2f, boxY - 2f, boxW + 4f, boxH + 4f), Texture2D.whiteTexture);
-        GUI.color = new Color(0.06f, 0.10f, 0.14f, 0.94f);
+        GUI.color = new Color(0.22f, 0.92f, 0.58f, 0.92f);
+        GUI.DrawTexture(new Rect(boxX - 1.5f, boxY - 1.5f, boxW + 3f, boxH + 3f), Texture2D.whiteTexture);
+        GUI.color = new Color(0.06f, 0.10f, 0.14f, 0.92f);
         GUI.DrawTexture(new Rect(boxX, boxY, boxW, boxH), Texture2D.whiteTexture);
 
         SlotItem displayItem = items.Count > 0 ? items[0] : null;
         string iconId = isSpearEquipped ? "poison_thorn_spear" : (isHammerEquipped ? "stone_hammer" : (isTorchEquipped ? "torch" : (displayItem != null ? displayItem.itemId : "health_syringe")));
         Texture2D iconTex = GetItemIconTexture(iconId);
 
-        Rect iconBox = new Rect(boxX + 8f, boxY + 9f, 76f, 76f);
+        Rect iconBox = new Rect(boxX + 7f, boxY + 7f, 56f, 56f);
         GUI.color = new Color(0.12f, 0.24f, 0.27f, 0.98f);
         GUI.DrawTexture(iconBox, Texture2D.whiteTexture);
         GUI.color = Color.white;
 
         if (iconTex != null)
         {
-            GUI.DrawTexture(new Rect(iconBox.x + 4f, iconBox.y + 4f, 68f, 68f), iconTex, ScaleMode.ScaleToFit, true);
+            GUI.DrawTexture(new Rect(iconBox.x + 3f, iconBox.y + 3f, 50f, 50f), iconTex, ScaleMode.ScaleToFit, true);
         }
 
-        string titleTxt = isSpearEquipped ? "⚔️ Đang cầm: Giáo Gai Độc (+25 DMG)"
-            : (isHammerEquipped ? "🔨 Đang cầm: Búa Đá Chiến (+18 DMG)"
-                : (isTorchEquipped ? "🏮 Đang cầm: Đuốc Phát Sáng"
+        string titleTxt = isSpearEquipped ? "⚔️ Cầm: Giáo Gai Độc (+25 DMG)"
+            : (isHammerEquipped ? "🔨 Cầm: Búa Đá Chiến (+18 DMG)"
+                : (isTorchEquipped ? "🏮 Cầm: Đuốc Phát Sáng"
                     : (displayItem != null ? $"{displayItem.itemName} (Tổng {items.Count} món)" : "Túi đồ rỗng")));
-        GUI.Label(new Rect(boxX + 92f, boxY + 8f, boxW - 98f, 24f), titleTxt, s_hudNameStyle);
+        GUI.Label(new Rect(boxX + 70f, boxY + 6f, boxW - 76f, 20f), titleTxt, s_hudNameStyle);
 
-        Rect btnBagRect = new Rect(boxX + 92f, boxY + 32f, 136f, 26f);
-        Rect btnCraftRect = new Rect(boxX + 234f, boxY + 32f, 140f, 26f);
-
-        Color prevGuiBg = GUI.backgroundColor;
-        GUI.backgroundColor = new Color(0.18f, 0.72f, 0.44f, 1f);
-        if (GUI.Button(btnBagRect, "🎒 Túi Đồ [Phím B]"))
-        {
-            OpenInventoryTab();
-        }
-
-        GUI.backgroundColor = new Color(0.92f, 0.65f, 0.14f, 1f);
-        if (GUI.Button(btnCraftRect, "🔨 Chế Tạo [Phím C]"))
-        {
-            OpenCraftingTab();
-        }
-        GUI.backgroundColor = prevGuiBg;
-        GUI.Label(new Rect(boxX + 92f, boxY + 58f, boxW - 98f, 22f), "💊 [Phím H] Dùng nhanh Ống Tiêm (+30 HP)", s_hudKeyStyle);
+        GUI.Label(new Rect(boxX + 70f, boxY + 27f, boxW - 76f, 18f), "🎒 [B] Túi Đồ  |  🔨 [C] Chế Tạo", s_hudKeyStyle);
+        GUI.Label(new Rect(boxX + 70f, boxY + 46f, boxW - 76f, 18f), "💊 [H] Dùng nhanh Ống Tiêm (+30 HP)", s_hudKeyStyle);
     }
 
     // ============================================================
@@ -2137,6 +2387,7 @@ public class InventoryManager : MonoBehaviour
 
         if (anySuccess)
         {
+            backendReachable = true;
             bool changed = !string.IsNullOrEmpty(lastSyncedSignature) && lastSyncedSignature != combinedJson;
             lastSyncedSignature = combinedJson;
             if (forceToast || changed)
@@ -2144,6 +2395,10 @@ public class InventoryManager : MonoBehaviour
                 ItemPickup.ShowToast("🔄 Đã áp dụng thông số Game mới nhất từ Admin Web & Backend!");
                 Debug.Log("🔄 [InventoryManager] Đã cập nhật trực tiếp thông số Game từ Admin Web!");
             }
+        }
+        else
+        {
+            backendReachable = false;
         }
     }
 
@@ -2338,43 +2593,68 @@ public class InventoryManager : MonoBehaviour
         if (env == null || env.data == null) return;
 
         int updatedCount = 0;
+        HashSet<string> activeRecipeIds = new HashSet<string>();
+
         foreach (var serverRecipe in env.data)
         {
             if (string.IsNullOrEmpty(serverRecipe.outputItemId)) continue;
-            var localRecipe = AllRecipes.Find(r => r.resultId == serverRecipe.outputItemId);
+            string recId = !string.IsNullOrEmpty(serverRecipe.recipeId)
+                ? serverRecipe.recipeId
+                : ("RECIPE_" + serverRecipe.outputItemId.ToUpperInvariant());
+            activeRecipeIds.Add(recId);
+
+            // 1. Tìm đúng theo mã recipeId trước (tránh việc Balo_v2 và Balo gốc ghi đè lẫn nhau!)
+            var localRecipe = AllRecipes.Find(r => r.recipeId == recId);
+
+            // 2. Nếu chưa có trong danh sách, tạo mới hoàn toàn và thêm vào Sách Công Thức (AllRecipes)
             if (localRecipe == null)
             {
                 localRecipe = new RecipeDefinition(
                     serverRecipe.outputItemId,
-                    serverRecipe.outputQuantity > 0 ? serverRecipe.outputQuantity : 1,
+                    Mathf.Max(1, serverRecipe.outputQuantity),
                     !string.IsNullOrEmpty(serverRecipe.name) ? serverRecipe.name : serverRecipe.outputItemId,
-                    "",
+                    !string.IsNullOrEmpty(serverRecipe.description) ? serverRecipe.description : "Công thức từ Admin Web",
                     !string.IsNullOrEmpty(serverRecipe.description) ? serverRecipe.description : "",
                     new string[9],
-                    new Dictionary<string, int>()
+                    new Dictionary<string, int>(),
+                    recId
                 );
                 AllRecipes.Add(localRecipe);
             }
-            if (localRecipe != null)
+
+            if (!string.IsNullOrEmpty(serverRecipe.name)) localRecipe.recipeName = serverRecipe.name;
+            if (!string.IsNullOrEmpty(serverRecipe.description)) localRecipe.shortDesc = serverRecipe.description;
+            if (serverRecipe.outputQuantity > 0) localRecipe.resultQuantity = serverRecipe.outputQuantity;
+
+            if (serverRecipe.ingredients != null && serverRecipe.ingredients.Count > 0)
             {
-                if (!string.IsNullOrEmpty(serverRecipe.name)) localRecipe.recipeName = serverRecipe.name;
-                if (!string.IsNullOrEmpty(serverRecipe.description)) localRecipe.shortDesc = serverRecipe.description;
-                if (serverRecipe.outputQuantity > 0) localRecipe.resultQuantity = serverRecipe.outputQuantity;
-                if (serverRecipe.ingredients != null && serverRecipe.ingredients.Count > 0)
+                localRecipe.requiredItems.Clear();
+                List<string> ingLabels = new List<string>();
+                foreach (var ing in serverRecipe.ingredients)
                 {
-                    localRecipe.requiredItems.Clear();
-                    foreach (var ing in serverRecipe.ingredients)
+                    if (!string.IsNullOrEmpty(ing.itemId) && ing.quantity > 0)
                     {
-                        if (!string.IsNullOrEmpty(ing.itemId) && ing.quantity > 0)
-                        {
-                            localRecipe.requiredItems[ing.itemId] = ing.quantity;
-                        }
+                        localRecipe.requiredItems[ing.itemId] = ing.quantity;
+                        string iName, iDesc, iType; float iH;
+                        GetItemDefinition(ing.itemId, out iName, out iDesc, out iH, out iType);
+                        ingLabels.Add($"{iName} x{ing.quantity}");
                     }
-                    RebuildRecipeGridPattern(localRecipe);
                 }
-                updatedCount++;
+                if (ingLabels.Count > 0)
+                {
+                    localRecipe.statsDesc = "Cần: " + string.Join(" + ", ingLabels);
+                }
+                RebuildRecipeGridPattern(localRecipe);
             }
+            updatedCount++;
         }
+
+        // Xóa các công thức đã bị xóa trên Admin Web
+        if (activeRecipeIds.Count > 0)
+        {
+            AllRecipes.RemoveAll(r => !string.IsNullOrEmpty(r.recipeId) && !activeRecipeIds.Contains(r.recipeId));
+        }
+
         if (logSuccess)
         {
             Debug.Log($"✅ [InventoryManager] Đồng bộ thành công {updatedCount}/{env.data.Count} công thức chế tạo từ Database MongoDB!");

@@ -1,194 +1,864 @@
+using System;
 using System.Collections;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 using TMPro;
 
 /// <summary>
-/// Hệ thống Máu cho nhân vật:
-/// - Tự động tìm hoặc tạo Canvas GUI và hiển thị thanh máu to rõ ở góc màn hình.
-/// - Đồng thời vẽ GUI cơ bản (OnGUI) đảm bảo 100% LUÔN LUÔN HIỆN DIỆN TRÊN MÀN HÌNH GAME dù Canvas có bị lỗi hay tắt layer.
-/// - Phím test: H = trừ 15 máu, G = hồi 15 máu.
+/// Hệ thống Máu, Thanh Độc (0% -> 100%, khởi đầu 10%, đầy 100% thua ngay) & Tiền Tệ (Xu) cho Nhân Vật:
+/// - Tối ưu hóa 0 GC Allocation mỗi khung hình (chỉ cập nhật chuỗi khi giá trị thay đổi).
+/// - Thanh Độc bắt đầu ở mức 10% khi vào game, giữ xuyên suốt qua các Map, nếu chạm 100% sẽ khóa điều khiển và hiện màn hình Thua Cuộc ngay lập tức.
+/// - Tiền tệ (Xu) lưu xuyên suốt hành trình 7 Map, nhận được khi tiêu diệt quái vật, nhặt Đồng Xu Vàng và dùng để mua Ống Máu / Thuốc Giải Độc trong Túi Đồ [B].
 /// </summary>
-[ExecuteAlways]
 public class PlayerHealth : MonoBehaviour
 {
+    public static PlayerHealth Instance { get; private set; }
+    public static bool IsPoisonGameOver { get; private set; } = false;
+    public static event Action<int> OnCoinsChanged;
+    public static event Action<int> OnGoldChanged;
+
     [Header("1. Chỉ Số Máu")]
     public float maxHealth = 100f;
     public float currentHealth = 100f;
 
-    [Header("2. Giao Diện (Tùy chọn)")]
+    [Header("2. Thanh Độc Tố (Khởi đầu 10% — Đầy 100% Thua Ngay)")]
+    public float maxPoison = 100f;
+    public float startingPoison = 10f;
+    public float currentPoison = 10f;
+    [Tooltip("Tốc độ tăng độc tự động mỗi giây (để 0 nếu chỉ tăng khi trúng đòn độc / bẫy độc)")]
+    public float passivePoisonPerSecond = 0f;
+
+    [Header("3. Tiền Tệ (Xu Nano & Đồng Vàng VIP)")]
+    public int startingCoins = 0;
+    public int currentCoins = 0;
+    public int startingGold = 0;
+    public int currentGold = 0;
+
+    [Header("4. Giao Diện")]
+    public bool showHealthUI = true;
     public Image healthFillBar;
     public TextMeshProUGUI healthText;
 
-    [Header("3. Hiệu Ứng Bị Đánh")]
+    [Header("5. Hiệu Ứng Bị Đánh")]
     public Animator animator;
     public float invulnerableDuration = 0.5f;
 
-    [Header("4. Phím Test (H: Mất máu, G: Hồi máu)")]
+    [Header("6. Phím Test Nhanh")]
+    [Tooltip("[P]: +15% Độc | [U]: -15% Độc | [L]: +50 Xu")]
     public bool enableTestKeys = true;
+
+    public float TotalDamageTaken { get; private set; } = 0f;
+
+    // Lưu trạng thái Thanh Độc & Tiền Tệ bền vững theo tài khoản xuyên suốt 7 Map & các phiên chơi
+    private const string GoldPrefKeyPrefix = "PLAYER_VIP_GOLD_BALANCE_";
+    private const string CoinsPrefKeyPrefix = "PLAYER_NANO_COINS_BALANCE_";
+    private static bool s_sessionInitialized = false;
+    private static float s_savedPoison = 10f;
+    private static int s_savedCoins = 0;
+    private static int s_savedGold = 0;
+    private static string s_loadedWalletAccount = "";
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStaticSessionState()
+    {
+        s_sessionInitialized = false;
+        s_savedPoison = 10f;
+        s_savedCoins = 0;
+        s_savedGold = 0;
+        s_loadedWalletAccount = "";
+        IsPoisonGameOver = false;
+    }
+
+    private static string GetWalletAccountSuffix()
+    {
+        if (AuthManager.Instance != null && AuthManager.Instance.CurrentUser != null && !string.IsNullOrWhiteSpace(AuthManager.Instance.CurrentUser.id))
+        {
+            return AuthManager.Instance.CurrentUser.id;
+        }
+        return "local_guest";
+    }
+
+    public static int Coins
+    {
+        get
+        {
+            EnsureWalletLoaded(0, 0);
+            return Instance != null ? Instance.currentCoins : s_savedCoins;
+        }
+    }
+
+    public static int Gold
+    {
+        get
+        {
+            EnsureWalletLoaded(0, 0);
+            return Instance != null ? Instance.currentGold : s_savedGold;
+        }
+    }
+
+    public static void EnsureWalletLoaded(int defaultStartingCoins, int defaultStartingGold)
+    {
+        string account = GetWalletAccountSuffix();
+        if (string.Equals(s_loadedWalletAccount, account, StringComparison.Ordinal)) return;
+
+        s_loadedWalletAccount = account;
+        string goldKey = GoldPrefKeyPrefix + account;
+        string coinsKey = CoinsPrefKeyPrefix + account;
+
+        // Di chuyển nhẹ nếu người chơi cũ từng lưu ở key cũ không có suffix
+        if (!PlayerPrefs.HasKey(goldKey) && PlayerPrefs.HasKey("PLAYER_VIP_GOLD_BALANCE"))
+        {
+            s_savedGold = Mathf.Max(0, PlayerPrefs.GetInt("PLAYER_VIP_GOLD_BALANCE", Mathf.Max(0, defaultStartingGold)));
+            PlayerPrefs.SetInt(goldKey, s_savedGold);
+        }
+        else
+        {
+            s_savedGold = Mathf.Max(0, PlayerPrefs.GetInt(goldKey, Mathf.Max(0, defaultStartingGold)));
+        }
+
+        s_savedCoins = Mathf.Max(0, PlayerPrefs.GetInt(coinsKey, Mathf.Max(0, defaultStartingCoins)));
+
+        if (Instance != null)
+        {
+            Instance.currentGold = s_savedGold;
+            Instance.currentCoins = s_savedCoins;
+        }
+    }
+
+    private static void SaveCoinsPref()
+    {
+        PlayerPrefs.SetInt(CoinsPrefKeyPrefix + GetWalletAccountSuffix(), s_savedCoins);
+        PlayerPrefs.Save();
+    }
+
+    private static void SaveGoldPref()
+    {
+        PlayerPrefs.SetInt(GoldPrefKeyPrefix + GetWalletAccountSuffix(), s_savedGold);
+        PlayerPrefs.Save();
+    }
 
     private bool isInvulnerable = false;
     private float displayedFill = 1f;
+    private float displayedPoisonFill = 0.10f;
 
-    public bool IsDead => currentHealth <= 0f;
+    // Cache GUIStyle và chuỗi chữ để tối ưu 0% rác bộ nhớ (Zero GC Allocation) mỗi khung hình
+    private static GUIStyle cachedHpTextStyle;
+    private static GUIStyle cachedHpShadowStyle;
+    private static GUIStyle cachedSubHintStyle;
+    private static GUIStyle cachedCoinStyle;
+    private static GUIStyle cachedCoinHintStyle;
+    private static GUIStyle cachedGoTitleStyle;
+    private static GUIStyle cachedGoSubStyle;
+    private static GUIStyle cachedGoBtnStyle;
+
+    private int lastCachedCurHp = -1;
+    private int lastCachedMaxHp = -1;
+    private string cachedHpString = "HP  100 / 100";
+
+    private int lastCachedPoisonPct = -1;
+    private string cachedPoisonString = "☠ ĐỘC TỐ  10% / 100%";
+
+    private int lastCachedCoins = -1;
+    private int lastCachedGold = -1;
+    private string cachedCoinString = "🪙 0 XU  •  👑 0 VÀNG";
+
+    public bool IsDead => currentHealth <= 0f || IsPoisonGameOver;
 
     void Awake()
     {
+        bool existingIsCarried = (Instance != null && Instance != this && Instance.gameObject.scene.name == "DontDestroyOnLoad");
+        if (!existingIsCarried)
+        {
+            Instance = this;
+        }
+
+        if (maxHealth <= 0f) maxHealth = 100f;
+        if (maxPoison <= 0f) maxPoison = 100f;
+        if (startingPoison <= 0f) startingPoison = 10f;
+
         currentHealth = maxHealth;
+        displayedFill = 1f;
+        isInvulnerable = false;
+
+        if (!s_sessionInitialized)
+        {
+            s_sessionInitialized = true;
+            s_savedPoison = Mathf.Clamp(startingPoison, 0f, maxPoison);
+        }
+
+        EnsureWalletLoaded(startingCoins, startingGold);
+        currentPoison = Mathf.Clamp(s_savedPoison, 0f, maxPoison);
+        currentCoins = Mathf.Max(0, s_savedCoins);
+        currentGold = Mathf.Max(0, s_savedGold);
+        displayedPoisonFill = Mathf.Clamp01(currentPoison / maxPoison);
+    }
+
+    void OnEnable()
+    {
+        bool existingIsCarried = (Instance != null && Instance != this && Instance.gameObject.scene.name == "DontDestroyOnLoad");
+        if (!existingIsCarried)
+        {
+            Instance = this;
+        }
+
+        if (maxHealth <= 0f) maxHealth = 100f;
+        if (maxPoison <= 0f) maxPoison = 100f;
+        if (currentHealth <= 0f) currentHealth = maxHealth;
+
+        EnsureWalletLoaded(startingCoins, startingGold);
+        currentPoison = Mathf.Clamp(s_savedPoison, 0f, maxPoison);
+        currentCoins = Mathf.Max(0, s_savedCoins);
+        currentGold = Mathf.Max(0, s_savedGold);
+
+        displayedFill = Mathf.Clamp01(currentHealth / maxHealth);
+        displayedPoisonFill = Mathf.Clamp01(currentPoison / maxPoison);
+        isInvulnerable = false;
+    }
+
+    void OnDestroy()
+    {
+        if (Instance == this)
+        {
+            PlayerHealth other = FindAnyObjectByType<PlayerHealth>();
+            Instance = (other != this) ? other : null;
+        }
     }
 
     void Start()
     {
+        if (maxHealth <= 0f) maxHealth = 100f;
+        if (maxPoison <= 0f) maxPoison = 100f;
+        currentHealth = maxHealth;
+        displayedFill = 1f;
+        EnsureWalletLoaded(startingCoins, startingGold);
+        currentPoison = Mathf.Clamp(s_savedPoison, 0f, maxPoison);
+        currentCoins = Mathf.Max(0, s_savedCoins);
+        currentGold = Mathf.Max(0, s_savedGold);
+        displayedPoisonFill = Mathf.Clamp01(currentPoison / maxPoison);
+        showHealthUI = true;
+
         if (animator == null)
             animator = GetComponentInChildren<Animator>();
-
-        // Cấu hình thanh Canvas Health Bar ở góc dưới bên phải
-        if (healthFillBar != null)
-        {
-            Transform parentBg = healthFillBar.transform.parent;
-            if (parentBg != null)
-            {
-                parentBg.gameObject.SetActive(true);
-                RectTransform rt = parentBg.GetComponent<RectTransform>();
-                if (rt != null)
-                {
-                    rt.anchorMin = new Vector2(1f, 0f);
-                    rt.anchorMax = new Vector2(1f, 0f);
-                    rt.pivot = new Vector2(1f, 0f);
-                    rt.anchoredPosition = new Vector2(-30f, 30f);
-                    rt.sizeDelta = new Vector2(280f, 28f);
-                }
-            }
-            healthFillBar.gameObject.SetActive(true);
-        }
 
         UpdateHealthUI(true);
     }
 
     void Update()
     {
-        if (enableTestKeys)
+        if (maxHealth <= 0f) maxHealth = 100f;
+        if (maxPoison <= 0f) maxPoison = 100f;
+
+        // Xử lý phím tắt chơi lại nhanh [R] khi đang ở màn hình Thua Cuộc vì đầy 100% Độc
+        if (IsPoisonGameOver)
         {
-            if (Input.GetKeyDown(KeyCode.H)) TakeDamage(15f);
-            if (Input.GetKeyDown(KeyCode.G)) Heal(15f);
+            if (InputCompat.GetKeyDown(KeyCode.R))
+            {
+                RetryCurrentMapAfterGameOver();
+            }
+            return;
         }
 
-        float target = currentHealth / maxHealth;
-        displayedFill = Mathf.Lerp(displayedFill, target, 12f * Time.deltaTime);
-
-        if (healthFillBar != null && healthFillBar.gameObject.activeInHierarchy)
+        // Tăng độc tự động theo thời gian (nếu bật passivePoisonPerSecond > 0)
+        if (passivePoisonPerSecond > 0f && !PlayerController.IsInputLockedByUI && Map1QuestManager.ActiveTutorialStepLock < 0)
         {
-            healthFillBar.fillAmount = displayedFill;
+            AddPoison(passivePoisonPerSecond * Time.deltaTime);
+            if (IsPoisonGameOver) return;
+        }
+
+        // Phím Test nhanh trong lúc chơi (chỉ hoạt động ngoài bước khóa hướng dẫn đầu game)
+        if (enableTestKeys && !PlayerController.IsInputLockedByUI && Map1QuestManager.ActiveTutorialStepLock < 0)
+        {
+            if (InputCompat.GetKeyDown(KeyCode.P))
+            {
+                AddPoison(15f);
+                if (!IsPoisonGameOver)
+                {
+                    ItemPickup.ShowToast($"☠ Độc tố +15% (Hiện tại: {Mathf.RoundToInt(currentPoison)}% / 100%)");
+                }
+            }
+            else if (InputCompat.GetKeyDown(KeyCode.U))
+            {
+                ReducePoison(15f);
+                ItemPickup.ShowToast($"🧪 Đã giảm 15% Độc tố (Còn: {Mathf.RoundToInt(currentPoison)}% / 100%)");
+            }
+            else if (InputCompat.GetKeyDown(KeyCode.L))
+            {
+                AddCoins(50, showToast: true);
+            }
+        }
+
+        float targetHp = Mathf.Clamp01(currentHealth / maxHealth);
+        if (Mathf.Abs(displayedFill - targetHp) > 0.0005f)
+            displayedFill = Mathf.Lerp(displayedFill, targetHp, 12f * Time.deltaTime);
+        else
+            displayedFill = targetHp;
+
+        float targetPoison = Mathf.Clamp01(currentPoison / maxPoison);
+        if (Mathf.Abs(displayedPoisonFill - targetPoison) > 0.0005f)
+            displayedPoisonFill = Mathf.Lerp(displayedPoisonFill, targetPoison, 10f * Time.deltaTime);
+        else
+            displayedPoisonFill = targetPoison;
+    }
+
+    // =========================================================================
+    // API TIỀN TỆ (XU)
+    // =========================================================================
+    public static void AddCoins(int amount, bool showToast = false, bool recordRewardHistory = true, string rewardSource = null)
+    {
+        if (amount <= 0) return;
+
+        EnsureWalletLoaded(0, 0);
+        int before = Instance != null ? Instance.currentCoins : s_savedCoins;
+        long nextLong = (long)before + amount;
+        s_savedCoins = nextLong > int.MaxValue ? int.MaxValue : Mathf.Max(0, (int)nextLong);
+        SaveCoinsPref();
+        if (Instance != null)
+        {
+            Instance.currentCoins = s_savedCoins;
+        }
+
+        OnCoinsChanged?.Invoke(s_savedCoins);
+
+        if (recordRewardHistory && Application.isPlaying)
+        {
+            ProjectShrink.Shop.WalletManager.EnsureInstance().RecordExternalCoinReward(amount, before, s_savedCoins, rewardSource);
+        }
+
+        if (showToast)
+        {
+            ItemPickup.ShowToast($"🪙 +{amount} Xu! (Tổng tiền: {s_savedCoins} Xu)");
         }
     }
 
-    /// <summary>
-    /// THANH MÁU PLAYER: Thiết kế to rõ, hiện đại, phong cách Cyberpunk / Phiêu lưu
-    /// </summary>
+    public static bool TrySpendCoins(int cost)
+    {
+        if (cost <= 0) return true;
+        EnsureWalletLoaded(0, 0);
+        int available = Instance != null ? Instance.currentCoins : s_savedCoins;
+        if (available < cost) return false;
+
+        s_savedCoins = available - cost;
+        SaveCoinsPref();
+        if (Instance != null)
+        {
+            Instance.currentCoins = s_savedCoins;
+        }
+
+        OnCoinsChanged?.Invoke(s_savedCoins);
+        return true;
+    }
+
+    // =========================================================================
+    // API TIỀN TỆ VIP (ĐỒNG VÀNG — DÙNG CHO SHOP VIP NPC NAM & NẠP TIỀN)
+    // =========================================================================
+    public static void AddGold(int amount, bool showToast = false)
+    {
+        if (amount <= 0) return;
+
+        EnsureWalletLoaded(0, 0);
+        long nextLong = (long)s_savedGold + amount;
+        s_savedGold = nextLong > int.MaxValue ? int.MaxValue : Mathf.Max(0, (int)nextLong);
+        SaveGoldPref();
+
+        if (Instance != null)
+        {
+            Instance.currentGold = s_savedGold;
+        }
+
+        OnGoldChanged?.Invoke(s_savedGold);
+        if (showToast)
+        {
+            ItemPickup.ShowToast($"👑 +{amount:N0} Đồng Vàng! (Tổng: {s_savedGold:N0} Đồng Vàng)");
+        }
+    }
+
+    public static bool TrySpendGold(int cost)
+    {
+        if (cost <= 0) return true;
+        EnsureWalletLoaded(0, 0);
+        int available = Instance != null ? Instance.currentGold : s_savedGold;
+        if (available < cost) return false;
+
+        s_savedGold = available - cost;
+        SaveGoldPref();
+
+        if (Instance != null)
+        {
+            Instance.currentGold = s_savedGold;
+        }
+
+        OnGoldChanged?.Invoke(s_savedGold);
+        return true;
+    }
+
+    // =========================================================================
+    // API THANH ĐỘC TỐ (0% -> 100%, ĐẦY 100% THUA LUÔN)
+    // =========================================================================
+    public void AddPoison(float amount)
+    {
+        if (amount <= 0f || IsPoisonGameOver) return;
+        if (EndingManager.Instance != null && EndingManager.Instance.IsEndingActive) return;
+
+        currentPoison = Mathf.Clamp(currentPoison + amount, 0f, maxPoison);
+        s_savedPoison = currentPoison;
+
+        if (currentPoison >= maxPoison - 0.001f)
+        {
+            currentPoison = maxPoison;
+            s_savedPoison = maxPoison;
+            displayedPoisonFill = 1f;
+            TriggerPoisonGameOver();
+        }
+    }
+
+    public void ReducePoison(float amount)
+    {
+        if (amount <= 0f || IsPoisonGameOver) return;
+
+        if (currentPoison > 0f)
+        {
+            GameAudioManager.PlayHeal();
+        }
+        currentPoison = Mathf.Clamp(currentPoison - amount, 0f, maxPoison);
+        s_savedPoison = currentPoison;
+    }
+
+    public void TriggerPoisonGameOver()
+    {
+        if (IsPoisonGameOver) return;
+
+        IsPoisonGameOver = true;
+        PlayerController.IsInputLockedByUI = true;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+
+        if (InventoryManager.Instance != null)
+        {
+            InventoryManager.Instance.isInventoryOpen = false;
+            InventoryManager.Instance.isCraftingOpen = false;
+        }
+
+        if (PlayerController.Instance != null)
+        {
+            PlayerController.Instance.ForceIdleState();
+        }
+
+        GameAudioManager.PlayPlayerHurt(true);
+        Debug.Log("☠ [GAME OVER] Thanh Độc đã đầy 100%! Người chơi đã thua cuộc.");
+    }
+
+    public void RetryCurrentMapAfterGameOver()
+    {
+        IsPoisonGameOver = false;
+        PlayerController.IsInputLockedByUI = false;
+
+        float resetPoison = startingPoison > 0f ? startingPoison : 10f;
+        s_savedPoison = resetPoison;
+        currentPoison = resetPoison;
+        displayedPoisonFill = Mathf.Clamp01(currentPoison / maxPoison);
+
+        currentHealth = maxHealth;
+        displayedFill = 1f;
+        isInvulnerable = false;
+
+        GameAudioManager.PlayClick();
+        Scene active = SceneManager.GetActiveScene();
+        SceneManager.LoadScene(active.name);
+    }
+
+    public void RestartFromMap1AfterGameOver()
+    {
+        IsPoisonGameOver = false;
+        PlayerController.IsInputLockedByUI = false;
+
+        float resetPoison = startingPoison > 0f ? startingPoison : 10f;
+        s_savedPoison = resetPoison;
+        currentPoison = resetPoison;
+        // Giữ nguyên số dư Ví (Xu & Đồng Vàng) nhất quán với sổ giao dịch khi chơi lại từ Map 1
+        EnsureWalletLoaded(startingCoins, startingGold);
+        currentCoins = s_savedCoins;
+        currentGold = s_savedGold;
+        currentHealth = maxHealth;
+        displayedFill = 1f;
+        displayedPoisonFill = Mathf.Clamp01(currentPoison / maxPoison);
+
+        GameAudioManager.PlayClick();
+
+        PlayerController pc = PlayerController.Instance;
+        if (pc != null && pc.gameObject.scene.name == "DontDestroyOnLoad")
+        {
+            Destroy(pc.gameObject);
+        }
+
+        SceneManager.LoadScene("SampleScene");
+    }
+
+    // =========================================================================
+    // GIAO DIỆN HUD & MÀN HÌNH THUA CUỘC (ZERO GC ALLOCATION)
+    // =========================================================================
+    private static void EnsureStylesInitialized()
+    {
+        if (cachedHpTextStyle == null)
+        {
+            cachedHpTextStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold,
+                fontSize = 10
+            };
+            cachedHpTextStyle.normal.textColor = Color.white;
+        }
+
+        if (cachedHpShadowStyle == null)
+        {
+            cachedHpShadowStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold,
+                fontSize = 10
+            };
+            cachedHpShadowStyle.normal.textColor = new Color(0f, 0f, 0f, 0.92f);
+        }
+
+        if (cachedSubHintStyle == null)
+        {
+            cachedSubHintStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontStyle = FontStyle.Normal,
+                fontSize = 9
+            };
+            cachedSubHintStyle.normal.textColor = new Color(0.76f, 0.86f, 0.94f, 0.92f);
+        }
+
+        if (cachedCoinStyle == null)
+        {
+            cachedCoinStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontStyle = FontStyle.Bold,
+                fontSize = 10
+            };
+            cachedCoinStyle.normal.textColor = new Color(1f, 0.86f, 0.26f, 1f);
+        }
+
+        if (cachedCoinHintStyle == null)
+        {
+            cachedCoinHintStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleRight,
+                fontStyle = FontStyle.Normal,
+                fontSize = 8
+            };
+            cachedCoinHintStyle.normal.textColor = new Color(0.82f, 0.72f, 0.98f, 0.90f);
+        }
+
+        if (cachedGoTitleStyle == null)
+        {
+            cachedGoTitleStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold,
+                fontSize = 17
+            };
+            cachedGoTitleStyle.normal.textColor = new Color(1f, 0.28f, 0.42f, 1f);
+        }
+
+        if (cachedGoSubStyle == null)
+        {
+            cachedGoSubStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold,
+                fontSize = 11,
+                wordWrap = true
+            };
+            cachedGoSubStyle.normal.textColor = new Color(0.92f, 0.88f, 0.98f, 1f);
+        }
+
+        if (cachedGoBtnStyle == null)
+        {
+            cachedGoBtnStyle = new GUIStyle(GUI.skin.button)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold,
+                fontSize = 12
+            };
+            cachedGoBtnStyle.normal.textColor = Color.white;
+        }
+    }
+
     void OnGUI()
     {
-        GUI.depth = -100;
+        if (!gameObject.activeInHierarchy) return;
 
-        // Góc dưới cùng bên phải màn hình
-        float width = 280f;
-        float height = 26f;
-        float viewW = Screen.width;
-        float viewH = Screen.height;
-        float x = Mathf.Clamp(viewW - width - 30f, 20f, viewW - 20f);
-        float y = Mathf.Clamp(viewH - height - 30f, 20f, viewH - 20f);
-
-        // 1. Viền ngoài bóng bẩy
-        GUI.color = new Color(0.05f, 0.05f, 0.08f, 0.92f);
-        GUI.DrawTexture(new Rect(x - 3, y - 3, width + 6, height + 6), Texture2D.whiteTexture);
-
-        // 2. Nền thanh tối có độ sâu
-        GUI.color = new Color(0.15f, 0.15f, 0.18f, 0.95f);
-        GUI.DrawTexture(new Rect(x, y, width, height), Texture2D.whiteTexture);
-
-        // 3. Thanh máu đổi màu thông minh: Xanh lục tươi khi đầy, Vàng khi trung bình, Đỏ rực khi nguy cấp
-        float targetFill = Mathf.Clamp01(displayedFill);
-        Color healthColor;
-        if (targetFill > 0.6f)
-            healthColor = new Color(0.18f, 0.85f, 0.35f, 1f); // Xanh lục tươi
-        else if (targetFill > 0.3f)
-            healthColor = new Color(0.95f, 0.75f, 0.15f, 1f); // Vàng cam
-        else
-            healthColor = new Color(0.95f, 0.15f, 0.15f, 1f); // Đỏ báo động
-
-        // Vẽ vạch máu
-        GUI.color = healthColor;
-        GUI.DrawTexture(new Rect(x, y, targetFill * width, height), Texture2D.whiteTexture);
-
-        // 4. Khối biểu tượng huy hiệu [PLAYER] ở góc trái
-        GUIStyle badgeStyle = new GUIStyle(GUI.skin.label)
+        // Khi đang thua cuộc do Độc 100%, luôn vẽ và nhận sự kiện Click cho nút Chơi Lại
+        if (!IsPoisonGameOver)
         {
-            alignment = TextAnchor.MiddleLeft,
-            fontStyle = FontStyle.Bold,
-            fontSize = 13
-        };
-        badgeStyle.normal.textColor = Color.black;
-        GUI.Label(new Rect(x + 11, y + 1, width, height), $"❤️ PLAYER  {Mathf.CeilToInt(currentHealth)} / {Mathf.CeilToInt(maxHealth)}", badgeStyle);
-        badgeStyle.normal.textColor = Color.white;
-        GUI.Label(new Rect(x + 10, y, width, height), $"❤️ PLAYER  {Mathf.CeilToInt(currentHealth)} / {Mathf.CeilToInt(maxHealth)}", badgeStyle);
+            if (!showHealthUI) return;
+            if (Event.current.type != EventType.Repaint) return;
+            if (InventoryManager.Instance != null && InventoryManager.Instance.isInventoryOpen) return;
+        }
 
-        // 5. Phần trăm máu ở bên phải
-        GUIStyle percentStyle = new GUIStyle(GUI.skin.label)
+        EnsureStylesInitialized();
+
+        Matrix4x4 prevMatrix = ProjectShrink.UI.GameHudTheme.BeginScaledGui(out float vW, out float vH);
+
+        if (showHealthUI && (InventoryManager.Instance == null || !InventoryManager.Instance.isInventoryOpen))
         {
-            alignment = TextAnchor.MiddleRight,
-            fontStyle = FontStyle.Bold,
-            fontSize = 12
-        };
-        percentStyle.normal.textColor = Color.white;
-        GUI.Label(new Rect(x, y, width - 12, height), $"{Mathf.CeilToInt(targetFill * 100f)}%", percentStyle);
+            DrawTopLeftStatusCard();
+        }
 
-        GUI.color = Color.white;
+        if (IsPoisonGameOver)
+        {
+            DrawPoisonGameOverModal(vW, vH);
+        }
+
+        ProjectShrink.UI.GameHudTheme.EndScaledGui(prevMatrix);
     }
 
+    private void DrawTopLeftStatusCard()
+    {
+        float cardX = 12f;
+        float cardY = 10f;
+        float cardW = 226f;
+        float cardH = 80f;
+
+        float actualHpFill = maxHealth > 0f ? Mathf.Clamp01(currentHealth / maxHealth) : 0f;
+        float actualPoisonFill = maxPoison > 0f ? Mathf.Clamp01(currentPoison / maxPoison) : 0f;
+
+        Color hpColor;
+        if (actualHpFill > 0.60f)
+            hpColor = new Color(0.18f, 0.82f, 0.48f, 1f);
+        else if (actualHpFill > 0.30f)
+            hpColor = new Color(0.95f, 0.68f, 0.16f, 1f);
+        else
+        {
+            float pulse = 0.82f + 0.18f * Mathf.Sin(Time.unscaledTime * 8f);
+            hpColor = new Color(0.94f * pulse, 0.18f, 0.22f, 1f);
+        }
+
+        Color poisonColor;
+        if (actualPoisonFill >= 0.75f)
+        {
+            float pPulse = 0.80f + 0.20f * Mathf.Sin(Time.unscaledTime * 9f);
+            poisonColor = new Color(0.96f * pPulse, 0.14f, 0.42f, 1f);
+        }
+        else if (actualPoisonFill >= 0.45f)
+        {
+            poisonColor = new Color(0.84f, 0.20f, 0.82f, 1f);
+        }
+        else
+        {
+            poisonColor = new Color(0.62f, 0.26f, 0.95f, 1f);
+        }
+
+        Color cardAccent = actualPoisonFill >= 0.75f ? poisonColor : hpColor;
+        ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(cardX, cardY, cardW, cardH), cardAccent, 0.90f);
+
+        float barX = cardX + 9f;
+        float barW = cardW - 16f;
+        float barH = 15f;
+
+        // --- 1. THANH MÁU (HP) ---
+        float hpBarY = cardY + 6f;
+        GUI.color = new Color(0.12f, 0.16f, 0.22f, 0.96f);
+        GUI.DrawTexture(new Rect(barX, hpBarY, barW, barH), Texture2D.whiteTexture);
+
+        float delayedWidth = Mathf.Clamp01(displayedFill) * barW;
+        if (delayedWidth > 0.5f)
+        {
+            GUI.color = new Color(0.98f, 0.62f, 0.18f, 0.85f);
+            GUI.DrawTexture(new Rect(barX, hpBarY, delayedWidth, barH), Texture2D.whiteTexture);
+        }
+
+        float fillW = actualHpFill * barW;
+        if (fillW > 0.5f)
+        {
+            GUI.color = hpColor;
+            GUI.DrawTexture(new Rect(barX, hpBarY, fillW, barH), Texture2D.whiteTexture);
+
+            GUI.color = new Color(1f, 1f, 1f, 0.22f);
+            GUI.DrawTexture(new Rect(barX, hpBarY, fillW, barH * 0.38f), Texture2D.whiteTexture);
+        }
+        GUI.color = Color.white;
+
+        int curHpInt = Mathf.CeilToInt(currentHealth);
+        int maxHpInt = Mathf.CeilToInt(maxHealth);
+        if (curHpInt != lastCachedCurHp || maxHpInt != lastCachedMaxHp)
+        {
+            lastCachedCurHp = curHpInt;
+            lastCachedMaxHp = maxHpInt;
+            cachedHpString = $"HP  {curHpInt} / {maxHpInt}";
+        }
+        GUI.Label(new Rect(barX + 1f, hpBarY + 1f, barW, barH), cachedHpString, cachedHpShadowStyle);
+        GUI.Label(new Rect(barX, hpBarY, barW, barH), cachedHpString, cachedHpTextStyle);
+
+        // --- 2. THANH ĐỘC TỐ (0% -> 100%, VÀO GAME CÓ SẴN 10%) ---
+        float poisonBarY = hpBarY + barH + 4f;
+        GUI.color = new Color(0.13f, 0.08f, 0.20f, 0.96f);
+        GUI.DrawTexture(new Rect(barX, poisonBarY, barW, barH), Texture2D.whiteTexture);
+
+        float poisonAnimW = Mathf.Clamp01(displayedPoisonFill) * barW;
+        if (poisonAnimW > 0.5f)
+        {
+            GUI.color = poisonColor;
+            GUI.DrawTexture(new Rect(barX, poisonBarY, poisonAnimW, barH), Texture2D.whiteTexture);
+
+            GUI.color = new Color(1f, 0.78f, 1f, 0.22f);
+            GUI.DrawTexture(new Rect(barX, poisonBarY, poisonAnimW, barH * 0.38f), Texture2D.whiteTexture);
+        }
+        GUI.color = Color.white;
+
+        int poisonPctInt = Mathf.Clamp(Mathf.RoundToInt((currentPoison / Mathf.Max(1f, maxPoison)) * 100f), 0, 100);
+        if (poisonPctInt != lastCachedPoisonPct)
+        {
+            lastCachedPoisonPct = poisonPctInt;
+            cachedPoisonString = $"☠ ĐỘC TỐ  {poisonPctInt}% / 100%";
+        }
+        GUI.Label(new Rect(barX + 1f, poisonBarY + 1f, barW, barH), cachedPoisonString, cachedHpShadowStyle);
+        GUI.Label(new Rect(barX, poisonBarY, barW, barH), cachedPoisonString, cachedHpTextStyle);
+
+        // --- 3. DÒNG TIỀN TỆ (XU & ĐỒNG VÀNG VIP) ---
+        float coinRowY = poisonBarY + barH + 3f;
+        GUI.color = new Color(0.18f, 0.15f, 0.06f, 0.78f);
+        GUI.DrawTexture(new Rect(barX, coinRowY, barW, 15f), Texture2D.whiteTexture);
+        GUI.color = Color.white;
+
+        int liveCoins = currentCoins;
+        int liveGold = currentGold;
+        if (liveCoins != lastCachedCoins || liveGold != lastCachedGold)
+        {
+            lastCachedCoins = liveCoins;
+            lastCachedGold = liveGold;
+            cachedCoinString = $"🪙 {liveCoins} XU  •  👑 {liveGold} VÀNG";
+        }
+        GUI.Label(new Rect(barX + 5f, coinRowY, barW * 0.65f, 15f), cachedCoinString, cachedCoinStyle);
+        GUI.Label(new Rect(barX, coinRowY, barW - 4f, 15f), "[V] Giải độc • [E] NPC", cachedCoinHintStyle);
+
+        // --- 4. DÒNG PHÍM TẮT ---
+        GUI.Label(new Rect(barX, coinRowY + 16f, barW, 14f), "[B] Túi • [C] Chế • [K] Ví • [H] Máu • [O] NV", cachedSubHintStyle);
+    }
+
+    private void DrawPoisonGameOverModal(float vW, float vH)
+    {
+        GUI.color = new Color(0.06f, 0.01f, 0.09f, 0.82f);
+        GUI.DrawTexture(new Rect(0f, 0f, vW, vH), Texture2D.whiteTexture);
+        GUI.color = Color.white;
+
+        float mw = 430f;
+        float mh = 224f;
+        float mx = (vW - mw) * 0.5f;
+        float my = (vH - mh) * 0.5f;
+
+        ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(mx, my, mw, mh), new Color(0.95f, 0.18f, 0.42f, 1f), 0.97f);
+
+        GUI.Label(new Rect(mx + 14f, my + 14f, mw - 28f, 28f), "☠ NHIỄM ĐỘC 100% — THUA CUỘC!", cachedGoTitleStyle);
+
+        // Thanh Độc 100% minh họa trực quan trên bảng Game Over
+        Rect fullBar = new Rect(mx + 34f, my + 50f, mw - 68f, 18f);
+        GUI.color = new Color(0.15f, 0.06f, 0.18f, 0.98f);
+        GUI.DrawTexture(fullBar, Texture2D.whiteTexture);
+        GUI.color = new Color(0.92f, 0.16f, 0.44f, 1f);
+        GUI.DrawTexture(fullBar, Texture2D.whiteTexture);
+        GUI.color = Color.white;
+        GUI.Label(fullBar, "☠ THANH ĐỘC ĐÃ ĐẦY: 100% / 100%", cachedHpTextStyle);
+
+        GUI.Label(
+            new Rect(mx + 24f, my + 78f, mw - 48f, 44f),
+            "Độc tố sinh học trong cơ thể đã phát tác tới ngưỡng tối đa 100%!\nHãy dùng [Huyết Thanh Giải Độc] (mua bằng Xu trong Túi Đồ [B]) trước khi độc đầy.",
+            cachedGoSubStyle
+        );
+
+        Rect statBox = new Rect(mx + 34f, my + 126f, mw - 68f, 28f);
+        GUI.color = new Color(0.12f, 0.10f, 0.18f, 0.95f);
+        GUI.DrawTexture(statBox, Texture2D.whiteTexture);
+        GUI.color = Color.white;
+        GUI.Label(statBox, $"🪙 Số tiền hiện có: {currentCoins} Xu   •   Khi chơi lại Thanh Độc về mức 10%", cachedGoSubStyle);
+
+        Color prevBg = GUI.backgroundColor;
+        float btnY = my + mh - 52f;
+
+        GUI.backgroundColor = new Color(0.18f, 0.80f, 0.46f, 1f);
+        if (GUI.Button(new Rect(mx + 26f, btnY, 196f, 36f), "🔄 Chơi Lại Map Này [R]", cachedGoBtnStyle))
+        {
+            RetryCurrentMapAfterGameOver();
+        }
+
+        GUI.backgroundColor = new Color(0.24f, 0.56f, 0.88f, 1f);
+        if (GUI.Button(new Rect(mx + 234f, btnY, 170f, 36f), "🏠 Về Đầu Game (Map 1)", cachedGoBtnStyle))
+        {
+            RestartFromMap1AfterGameOver();
+        }
+
+        GUI.backgroundColor = prevBg;
+    }
+
+    // =========================================================================
+    // API SÁT THƯƠNG & HỒI MÁU
+    // =========================================================================
     public void TakeDamage(float damage)
     {
-        if (IsDead || isInvulnerable) return;
+        if (isInvulnerable || IsPoisonGameOver || PlayerController.IsInputLockedByUI) return;
 
+        TotalDamageTaken += Mathf.Max(0f, damage);
         currentHealth = Mathf.Clamp(currentHealth - damage, 0f, maxHealth);
         UpdateHealthUI(false);
 
-        if (IsDead)
+        if (currentHealth <= 0f)
         {
+            GameAudioManager.PlayPlayerEmergencyRevive();
             Die();
         }
         else
         {
+            bool criticalLow = maxHealth > 0f && (currentHealth / maxHealth) <= 0.30f;
+            if (damage > 0f) GameAudioManager.PlayPlayerHurt(criticalLow);
             StartCoroutine(InvulnerabilityRoutine());
-            if (animator != null && HasParameter("Hit")) animator.SetTrigger("Hit");
         }
     }
 
     public void Heal(float amount)
     {
-        if (IsDead) return;
+        if (IsPoisonGameOver) return;
+        if (amount > 0f && currentHealth < maxHealth)
+        {
+            GameAudioManager.PlayHeal();
+        }
         currentHealth = Mathf.Clamp(currentHealth + amount, 0f, maxHealth);
         UpdateHealthUI(false);
     }
 
+    public void ResetDamageStats()
+    {
+        TotalDamageTaken = 0f;
+    }
+
     void Die()
     {
-        if (animator != null && HasParameter("Die")) animator.SetTrigger("Die");
-
-        PlayerController controller = GetComponent<PlayerController>();
-        if (controller != null) controller.enabled = false;
-
-        Debug.Log("💀 Người chơi đã hy sinh!");
+        // Tự động hồi phục lại máu để người chơi không bị kẹt cứng khi đứng gần quái (thua thật sự xảy ra khi Thanh Độc đầy 100%)
+        currentHealth = maxHealth;
+        displayedFill = 1f;
+        UpdateHealthUI(true);
     }
 
     void UpdateHealthUI(bool instant)
     {
-        if (healthFillBar != null && instant)
+        if (instant && maxHealth > 0f)
         {
             displayedFill = currentHealth / maxHealth;
+        }
+
+        if (healthFillBar != null && healthFillBar.gameObject.activeInHierarchy)
+        {
             healthFillBar.fillAmount = displayedFill;
         }
 
         if (healthText != null)
+        {
             healthText.text = $"{Mathf.CeilToInt(currentHealth)} / {Mathf.CeilToInt(maxHealth)}";
+        }
     }
 
     IEnumerator InvulnerabilityRoutine()
@@ -196,23 +866,5 @@ public class PlayerHealth : MonoBehaviour
         isInvulnerable = true;
         yield return new WaitForSeconds(invulnerableDuration);
         isInvulnerable = false;
-    }
-
-    bool HasParameter(string paramName)
-    {
-        if (animator == null) return false;
-        foreach (AnimatorControllerParameter p in animator.parameters)
-            if (p.name == paramName) return true;
-        return false;
-    }
-
-    void SetupCanvasUI()
-    {
-        // Tìm Canvas có sẵn trong scene
-        Canvas existingCanvas = FindFirstObjectByType<Canvas>();
-        if (existingCanvas != null)
-        {
-            existingCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        }
     }
 }

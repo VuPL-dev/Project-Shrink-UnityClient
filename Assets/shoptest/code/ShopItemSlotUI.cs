@@ -1,0 +1,246 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.UI;
+
+namespace ProjectShrink.Shop
+{
+    /// <summary>
+    /// Component gắn trên Prefab mỗi thẻ vật phẩm / gói nạp (ShopItemSlot.prefab) trong danh sách UGUI Shop.
+    /// Hỗ trợ 9-slice Sci-Fi, icon đồng xu/khóa sắc nét, màu nhấn theo danh mục và tùy chỉnh màu ngay trong Inspector.
+    /// </summary>
+    public class ShopItemSlotUI : MonoBehaviour
+    {
+        [Header("1. Tham Chiếu UI")]
+        public Button slotButton;
+        public Image backgroundImage;
+        public Image selectionBorder;
+        public Image iconBoxBorder;
+        public Image iconImage;
+        public Text nameText;
+        public Text subtitleText;
+        public Image priceBadgeBg;
+        public Image coinIconImage;
+        public Image lockIconImage;
+        public Text priceText;
+
+        [Header("2. Bảng Màu Thẻ (Có Thể Sửa Tự Do Trong Inspector)")]
+        public Color normalBgColor = new Color(0.085f, 0.125f, 0.195f, 0.94f);
+        public Color selectedBgColor = new Color(0.135f, 0.215f, 0.315f, 0.98f);
+        public Color priceBadgeNormalColor = new Color(0.05f, 0.08f, 0.13f, 0.92f);
+        public Color priceBadgeSelectedColor = new Color(0.07f, 0.12f, 0.20f, 0.96f);
+        public Color affordableColor = new Color(0.24f, 0.92f, 0.62f, 1f);
+        public Color tooExpensiveColor = new Color(0.96f, 0.36f, 0.40f, 1f);
+        public Color amberColor = new Color(1.00f, 0.84f, 0.30f, 1f);
+        public Color cyanAccentColor = new Color(0.18f, 0.85f, 0.96f, 1f);
+        public Color mutedColor = new Color(0.60f, 0.69f, 0.80f, 0.92f);
+
+        [Header("3. Màu Nhấn Theo Danh Mục")]
+        public Color consumableAccent = new Color(0.18f, 0.84f, 0.56f, 0.75f);
+        public Color weaponToolAccent = new Color(0.18f, 0.84f, 0.96f, 0.75f);
+        public Color materialAccent = new Color(0.96f, 0.74f, 0.24f, 0.75f);
+
+        private static readonly Dictionary<Texture2D, Sprite> s_textureSpriteCache = new Dictionary<Texture2D, Sprite>();
+
+        private Action onClickCallback;
+
+        private void Awake()
+        {
+            if (slotButton != null)
+            {
+                slotButton.onClick.RemoveListener(HandleClicked);
+                slotButton.onClick.AddListener(HandleClicked);
+            }
+        }
+
+        private void HandleClicked()
+        {
+            onClickCallback?.Invoke();
+        }
+
+        public void ApplyFont(Font customFont)
+        {
+            if (customFont == null) return;
+            if (nameText != null) nameText.font = customFont;
+            if (subtitleText != null) subtitleText.font = customFont;
+            if (priceText != null) priceText.font = customFont;
+        }
+
+        public void BindBuyItem(ShopItemData item, int remainingStock, bool isSelected, Action onClick, bool useGoldCurrency = false)
+        {
+            onClickCallback = onClick;
+            if (item == null) return;
+
+            bool outOfStock = remainingStock == 0;
+            int balance = useGoldCurrency ? PlayerHealth.Gold : PlayerHealth.Coins;
+            bool canAfford = balance >= item.buyPrice && !outOfStock;
+
+            if (nameText != null)
+            {
+                string qtySuffix = item.bundleQuantity > 1 ? $"  x{item.bundleQuantity}" : "";
+                nameText.text = item.GetResolvedName() + qtySuffix;
+                nameText.color = outOfStock ? mutedColor : Color.white;
+            }
+
+            if (subtitleText != null)
+            {
+                subtitleText.text = remainingStock < 0
+                    ? item.GetCategoryLabel()
+                    : (outOfStock ? "HẾT HÀNG" : $"{item.GetCategoryLabel()}  •  Còn {remainingStock}");
+                subtitleText.color = outOfStock ? tooExpensiveColor : mutedColor;
+            }
+
+            if (priceText != null)
+            {
+                string suffix = useGoldCurrency ? " VÀNG" : "";
+                priceText.text = outOfStock ? "HẾT" : $"{item.buyPrice}{suffix}";
+                priceText.color = outOfStock ? mutedColor : (canAfford ? amberColor : tooExpensiveColor);
+            }
+
+            if (coinIconImage != null) coinIconImage.gameObject.SetActive(!outOfStock);
+            if (lockIconImage != null) lockIconImage.gameObject.SetActive(false);
+
+            if (iconBoxBorder != null)
+            {
+                iconBoxBorder.color = GetCategoryAccent(item.category);
+            }
+
+            ApplyIcon(item.icon, item.GetResolvedIconTexture());
+            ApplySelectionVisual(isSelected, cyanAccentColor);
+        }
+
+        public void BindSellItem(InventoryManager.SlotItem slot, int sellPrice, bool sellable, bool isSelected, Action onClick)
+        {
+            onClickCallback = onClick;
+            if (slot == null) return;
+
+            if (nameText != null)
+            {
+                nameText.text = $"{slot.itemName}  (x{slot.quantity})";
+                nameText.color = sellable ? Color.white : mutedColor;
+            }
+
+            if (subtitleText != null)
+            {
+                subtitleText.text = sellable ? $"Loại: {slot.type}" : $"Loại: {slot.type}  •  Không thể bán";
+                subtitleText.color = mutedColor;
+            }
+
+            if (priceText != null)
+            {
+                priceText.text = sellable ? $"+{sellPrice}" : "KHÓA";
+                priceText.color = sellable ? amberColor : mutedColor;
+            }
+
+            if (coinIconImage != null) coinIconImage.gameObject.SetActive(sellable);
+            if (lockIconImage != null) lockIconImage.gameObject.SetActive(!sellable);
+
+            if (iconBoxBorder != null)
+            {
+                iconBoxBorder.color = sellable ? new Color(1f, 0.82f, 0.30f, 0.65f) : new Color(0.42f, 0.48f, 0.56f, 0.45f);
+            }
+
+            Texture2D tex = InventoryManager.GetItemIconTexture(slot.itemId);
+            ApplyIcon(null, tex);
+            ApplySelectionVisual(isSelected, amberColor);
+        }
+
+        public void BindTopUpPackage(TopUpPackage pkg, Sprite defaultCoinSprite, bool isSelected, Action onClick)
+        {
+            onClickCallback = onClick;
+            if (pkg == null) return;
+
+            int bonus = pkg.GetResolvedBonus();
+            int total = pkg.GetTotalCoins();
+
+            if (nameText != null)
+            {
+                nameText.text = $"{pkg.packageName}  (+{total:N0} VÀNG)";
+                nameText.color = Color.white;
+            }
+
+            if (subtitleText != null)
+            {
+                string tag = pkg.GetDisplayTag();
+                subtitleText.text = bonus > 0
+                    ? $"[{tag}]  {pkg.baseCoins:N0} Vàng gốc + {bonus:N0} Vàng thưởng"
+                    : $"[{tag}]  Nhận ngay {pkg.baseCoins:N0} Đồng Vàng VIP";
+                subtitleText.color = pkg.IsFirstTimeAvailable() ? amberColor : affordableColor;
+            }
+
+            if (priceText != null)
+            {
+                priceText.text = pkg.GetFormattedVnd();
+                priceText.color = Color.white;
+            }
+
+            if (coinIconImage != null) coinIconImage.gameObject.SetActive(false);
+            if (lockIconImage != null) lockIconImage.gameObject.SetActive(false);
+
+            if (iconBoxBorder != null)
+            {
+                iconBoxBorder.color = amberColor;
+            }
+
+            Sprite sp = pkg.customIcon != null ? pkg.customIcon : defaultCoinSprite;
+            ApplyIcon(sp, null);
+            ApplySelectionVisual(isSelected, amberColor);
+        }
+
+        private Color GetCategoryAccent(ShopItemCategory cat)
+        {
+            switch (cat)
+            {
+                case ShopItemCategory.Consumable: return consumableAccent;
+                case ShopItemCategory.WeaponTool: return weaponToolAccent;
+                case ShopItemCategory.Material: return materialAccent;
+                default: return cyanAccentColor;
+            }
+        }
+
+        private void ApplyIcon(Sprite preferredSprite, Texture2D fallbackTex)
+        {
+            if (iconImage == null) return;
+            Sprite spriteToUse = preferredSprite != null ? preferredSprite : GetOrCreateSprite(fallbackTex);
+            iconImage.sprite = spriteToUse;
+            iconImage.preserveAspect = true;
+            iconImage.enabled = spriteToUse != null;
+            iconImage.color = Color.white;
+        }
+
+        private void ApplySelectionVisual(bool isSelected, Color borderColor)
+        {
+            if (backgroundImage != null)
+            {
+                backgroundImage.color = isSelected ? selectedBgColor : normalBgColor;
+            }
+
+            if (priceBadgeBg != null)
+            {
+                priceBadgeBg.color = isSelected ? priceBadgeSelectedColor : priceBadgeNormalColor;
+            }
+
+            if (selectionBorder != null)
+            {
+                selectionBorder.enabled = isSelected;
+                selectionBorder.color = borderColor;
+            }
+        }
+
+        public static Sprite GetOrCreateSprite(Texture2D tex)
+        {
+            if (tex == null) return null;
+            if (s_textureSpriteCache.TryGetValue(tex, out Sprite cached) && cached != null)
+                return cached;
+
+            Sprite created = Sprite.Create(
+                tex,
+                new Rect(0f, 0f, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f),
+                100f
+            );
+            s_textureSpriteCache[tex] = created;
+            return created;
+        }
+    }
+}
