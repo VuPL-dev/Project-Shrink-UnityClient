@@ -1,0 +1,25 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 929caa166f2374f44839407741b104c6, type: 3}
+  m_Name: Item_Ladder
+  m_EditorClassIdentifier: Assembly-CSharp::ProjectShrink.Shop.ShopItemData
+  itemId: ladder
+  displayName: Thang Leo
+  description: "\u0110\u1EB7t xu\u1ED1ng \u0111\u1EA5t \u0111\u1EC3 leo l\xEAn c\xE1c khu v\u1EF1c tr\xEAn cao trong ph\xF2ng."
+  category: 1
+  icon: {fileID: 0}
+  buyPrice: 35
+  sellPrice: 12
+  bundleQuantity: 1
+  maxStock: 5
+  healAmount: 0
+  inventoryItemType: Tool

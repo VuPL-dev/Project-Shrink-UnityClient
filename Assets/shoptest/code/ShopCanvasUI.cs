@@ -167,6 +167,7 @@ namespace ProjectShrink.Shop
 
             if (uiMotion == null) uiMotion = GetComponent<ShopUiMotion>();
             if (payOsClient == null) payOsClient = GetComponent<ShopPayOsClient>();
+            ConfigureReadableShopScale();
             EnsureDefaultTopUpPackages();
             BindStaticButtonListeners();
             ApplyOverrideFontToAllTexts();
@@ -450,8 +451,47 @@ namespace ProjectShrink.Shop
             uiMotion?.ShowToast($"ĐÃ BÁN 1 {label} (+{price} XU)", new Color(0.76f, 0.52f, 0.12f, 0.96f));
         }
 
+        private void ConfigureReadableShopScale()
+        {
+            CanvasScaler scaler = GetComponent<CanvasScaler>();
+            if (scaler != null)
+            {
+                scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+                scaler.referenceResolution = new Vector2(1600f, 900f);
+                scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+                scaler.matchWidthOrHeight = 0.5f;
+            }
+
+            if (shopPanelRoot != null)
+            {
+                Transform winTr = shopPanelRoot.transform.Find("ShopWindow");
+                if (winTr is RectTransform winRt)
+                {
+                    if (winRt.sizeDelta.x < 1420f || winRt.sizeDelta.y < 820f)
+                    {
+                        winRt.sizeDelta = new Vector2(1420f, 820f);
+                    }
+                }
+            }
+        }
+
         private void HandleShopOpened()
         {
+            ConfigureReadableShopScale();
+            ShopManager.EnsureInputSystemEventSystem();
+
+            Canvas rootCanvas = GetComponent<Canvas>();
+            if (rootCanvas != null && !rootCanvas.enabled) rootCanvas.enabled = true;
+            GraphicRaycaster raycaster = GetComponent<GraphicRaycaster>();
+            if (raycaster == null) raycaster = gameObject.AddComponent<GraphicRaycaster>();
+            raycaster.enabled = true;
+
+            if (uiMotion != null && uiMotion.rootCanvasGroup != null)
+            {
+                uiMotion.rootCanvasGroup.interactable = true;
+                uiMotion.rootCanvasGroup.blocksRaycasts = true;
+            }
+
             currentTab = TabMode.Buy;
             selectedCategoryFilter = -1;
             selectedBuyIndex = 0;

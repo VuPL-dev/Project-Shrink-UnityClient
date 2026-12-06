@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
 
@@ -142,6 +143,48 @@ public class InventoryManager : MonoBehaviour
     private Rect craftOutRect;
     private Vector2 inventoryScrollPos = Vector2.zero;
     private Vector2 recipeScrollPos = Vector2.zero;
+    private Vector2 shopScrollPos = Vector2.zero;
+
+    [System.Serializable]
+    public class NanoShopProductEntry
+    {
+        public string itemId;
+        public string itemName;
+        public string description;
+        public int price;
+        public int stockCount = -1;
+        public string currencyType = "Gold";
+    }
+
+    private static readonly List<NanoShopProductEntry> s_nanoShopProducts = new List<NanoShopProductEntry>
+    {
+        new NanoShopProductEntry { itemId = "health_syringe", itemName = "Ống Máu", description = "Ống Tiêm Sinh Lực (+30 HP)", price = 25, stockCount = -1 },
+        new NanoShopProductEntry { itemId = "antidote_serum", itemName = "Giải Độc", description = "Huyết Thanh Giải Độc (-25% Độc)", price = 35, stockCount = -1 },
+    };
+    private static bool s_economyInitialized = false;
+    private static int s_lastAppliedCoinsRevision = -1;
+    private static int s_lastAppliedGoldRevision = -1;
+    private static int s_lastServerUserCoins = -1;
+    private static int s_lastServerUserGold = -1;
+    private static bool s_suppressNextCoinSync = false;
+    private static bool s_suppressNextGoldSync = false;
+    private static bool s_welcomeToastShown = false;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetNanoShopStaticState()
+    {
+        s_economyInitialized = false;
+        s_lastAppliedCoinsRevision = -1;
+        s_lastAppliedGoldRevision = -1;
+        s_lastServerUserCoins = -1;
+        s_lastServerUserGold = -1;
+        s_suppressNextCoinSync = false;
+        s_suppressNextGoldSync = false;
+        s_welcomeToastShown = false;
+        s_nanoShopProducts.Clear();
+        s_nanoShopProducts.Add(new NanoShopProductEntry { itemId = "health_syringe", itemName = "Ống Máu", description = "Ống Tiêm Sinh Lực (+30 HP)", price = 25, stockCount = -1 });
+        s_nanoShopProducts.Add(new NanoShopProductEntry { itemId = "antidote_serum", itemName = "Giải Độc", description = "Huyết Thanh Giải Độc (-25% Độc)", price = 35, stockCount = -1 });
+    }
 
     // Trạng thái kéo thả
     private string dragItemId = null;
@@ -583,6 +626,7 @@ public class InventoryManager : MonoBehaviour
 
     void OnDestroy()
     {
+        PlayerHealth.OnCoinsChanged -= HandleCoinsChangedForSync;
         if (equippedSpearObject != null) Destroy(equippedSpearObject);
         if (equippedHammerObject != null) Destroy(equippedHammerObject);
         if (equippedTorchObject != null) Destroy(equippedTorchObject);
@@ -594,8 +638,8 @@ public class InventoryManager : MonoBehaviour
         playerHealth = GetComponent<PlayerHealth>() ?? GetComponentInParent<PlayerHealth>() ?? FindAnyObjectByType<PlayerHealth>();
         playerController = GetComponent<PlayerController>() ?? GetComponentInParent<PlayerController>() ?? PlayerController.Instance ?? FindAnyObjectByType<PlayerController>();
 
-        // Render sẵn Icon 2D từ chính mô hình 3D của vật phẩm (chỉ chạy 1 lần)
-        ItemModelFactory.BakeAllIcons();
+        // Nướng dần Icon 2D ở nền để tránh khựng frame đầu khi chuyển từ Login vào Map 1
+        StartCoroutine(ItemModelFactory.BakeAllIconsCoroutine(3));
 
         // Chỉ cấp phát vật liệu test đầu game nếu bật giveStarterTestItems
         if (giveStarterTestItems)
@@ -603,7 +647,10 @@ public class InventoryManager : MonoBehaviour
             GiveStarterMaterialsForTesting();
         }
 
-        // Tải dữ liệu game từ server (items, recipes, chỉ số nhân vật/quái)
+        PlayerHealth.OnCoinsChanged -= HandleCoinsChangedForSync;
+        PlayerHealth.OnCoinsChanged += HandleCoinsChangedForSync;
+
+        // Tải dữ liệu game từ server (items, recipes, chỉ số nhân vật/quái, shop & xu)
         // Không làm ảnh hưởng gameplay nếu server offline - dùng hard-code fallback
         if (syncWithDatabase)
         {
@@ -612,14 +659,45 @@ public class InventoryManager : MonoBehaviour
         }
     }
 
+    private void HandleCoinsChangedForSync(int newCoins)
+    {
+        if (s_suppressNextCoinSync || !syncWithDatabase) return;
+        string token = GetActiveAuthToken();
+        if (!string.IsNullOrEmpty(token) && gameObject.activeInHierarchy)
+        {
+            StartCoroutine(SyncPlayerCoinsToBackendRoutine(newCoins, token));
+        }
+    }
+
+    private static string GetActiveAuthToken()
+    {
+        if (AuthManager.Instance != null && !string.IsNullOrEmpty(AuthManager.Instance.CurrentToken))
+            return AuthManager.Instance.CurrentToken;
+        string t = PlayerPrefs.GetString("USER_JWT_TOKEN", "");
+        if (!string.IsNullOrEmpty(t)) return t;
+        return PlayerPrefs.GetString("auth_token", "");
+    }
+
+    private float lastImmediateShopSyncTime = -10f;
+
+    /// <summary>Kéo ngay dữ liệu Shop/Admin mới nhất (tối đa 1 lần / 2 giây) — gọi khi mở Shop.</summary>
+    public void TriggerImmediateShopSync()
+    {
+        if (!syncWithDatabase || !isActiveAndEnabled) return;
+        if (Time.unscaledTime - lastImmediateShopSyncTime < 2f) return;
+        lastImmediateShopSyncTime = Time.unscaledTime;
+        StartCoroutine(LoadGameDataFromServer(true));
+    }
+
     IEnumerator LiveSyncWithBackendRoutine()
     {
-        var waitFast = new WaitForSecondsRealtime(6.0f);
-        var waitOffline = new WaitForSecondsRealtime(25.0f);
+        var waitFast = new WaitForSecondsRealtime(5.0f);
+        var waitOffline = new WaitForSecondsRealtime(10.0f);
         while (true)
         {
             yield return backendReachable ? waitFast : waitOffline;
-            if (syncWithDatabase && backendReachable)
+            // Luôn thử lại kể cả khi lần đầu Backend chưa chạy -> không bao giờ ngừng đồng bộ vĩnh viễn
+            if (syncWithDatabase)
             {
                 yield return StartCoroutine(LoadGameDataFromServer(true));
             }
@@ -1617,6 +1695,13 @@ public class InventoryManager : MonoBehaviour
     // =========================================================================
     void OnGUI()
     {
+        bool hideHudForModal =
+            (ProjectShrink.Shop.ShopManager.Instance != null && ProjectShrink.Shop.ShopManager.Instance.IsShopOpen)
+            || ProjectShrink.Shop.ShopNpcInteractable.IsAnyDialogueOpen
+            || ProjectShrink.Shop.WalletHistoryAndExchangeUI.IsWalletOpen
+            || ProjectShrink.UI.InGameSettingsMenu.IsMenuOpen;
+
+        if (!isInventoryOpen && hideHudForModal) return;
         if (!isInventoryOpen && items.Count == 0 && !isSpearEquipped && !isHammerEquipped && !isTorchEquipped) return;
         if (!isInventoryOpen && Event.current.type != EventType.Repaint) return;
 
@@ -1817,26 +1902,46 @@ public class InventoryManager : MonoBehaviour
             string emptyMsg = items.Count == 0
                 ? "Túi đồ hiện đang trống.\n\nHãy lại gần vật phẩm bấm [Phím E] để nhặt hoặc đến gặp NPC Thương Nhân để mua đồ hỗ trợ!"
                 : "Bấm chọn 1 ô đồ bên trái để xem chi tiết, trang bị hoặc sử dụng.";
-            GUI.Label(new Rect(detailX + 18f, detailY + 95f, detailW - 36f, 150f), emptyMsg, s_hintStyle);
+            GUI.Label(new Rect(detailX + 18f, detailY + 90f, detailW - 36f, 140f), emptyMsg, s_hintStyle);
         }
 
-        // Khung Xu & Cửa Hàng (khi yêu cầu gặp NPC thì chỉ hiện thông báo, không cho mua từ xa)
-        Rect shopBox = new Rect(detailX + 10f, detailY + 334f, detailW - 20f, 86f);
-        GUI.color = new Color(0.09f, 0.12f, 0.17f, 0.98f);
+        // Khung Tiền Tệ & Lối Tắt Ví / NPC (tách riêng 2 thẻ Xu / Vàng, mô tả thoáng dễ đọc)
+        Rect shopBox = new Rect(detailX + 10f, detailY + 312f, detailW - 20f, 114f);
+        GUI.color = new Color(0.07f, 0.10f, 0.15f, 0.98f);
         GUI.DrawTexture(shopBox, Texture2D.whiteTexture);
-        GUI.color = new Color(1f, 0.82f, 0.24f, 0.85f);
+        GUI.color = new Color(1f, 0.82f, 0.24f, 0.72f);
         GUI.Box(shopBox, "");
         GUI.color = Color.white;
 
         bool requireNpcForShop = ProjectShrink.Shop.ShopManager.Instance == null || ProjectShrink.Shop.ShopManager.Instance.requireNpcToOpen;
         if (requireNpcForShop)
         {
-            GUI.Label(new Rect(shopBox.x + 8f, shopBox.y + 4f, shopBox.width - 16f, 20f), $"🪙 {PlayerHealth.Coins:N0} XU   •   👑 {PlayerHealth.Gold:N0} ĐỒNG VÀNG", s_craftHeaderStyle);
-            GUI.Label(new Rect(shopBox.x + 8f, shopBox.y + 24f, shopBox.width - 16f, 22f), "Gặp NPC Nữ (Shop Xu) / NPC Nam (Shop VIP Vàng) bấm [E].", s_hintStyle);
+            float halfW = (shopBox.width - 24f) * 0.5f;
+            Rect coinPill = new Rect(shopBox.x + 8f, shopBox.y + 8f, halfW, 24f);
+            Rect goldPill = new Rect(shopBox.x + 16f + halfW, shopBox.y + 8f, halfW, 24f);
+
+            GUI.color = new Color(0.18f, 0.15f, 0.06f, 0.95f);
+            GUI.DrawTexture(coinPill, Texture2D.whiteTexture);
+            GUI.color = new Color(0.20f, 0.14f, 0.05f, 0.95f);
+            GUI.DrawTexture(goldPill, Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            GUI.Label(coinPill, $"🪙 {PlayerHealth.Coins:N0} XU", s_craftHeaderStyle);
+            GUI.Label(goldPill, $"👑 {PlayerHealth.Gold:N0} VÀNG", s_craftHeaderStyle);
+
+            GUIStyle softHint = new GUIStyle(s_hudKeyStyle)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                wordWrap = true,
+                fontSize = 11,
+                fontStyle = FontStyle.Normal
+            };
+            softHint.normal.textColor = new Color(0.76f, 0.84f, 0.92f);
+            GUI.Label(new Rect(shopBox.x + 10f, shopBox.y + 38f, shopBox.width - 20f, 32f), "Lại gần NPC Nữ (Xu) hoặc NPC Nam (VIP) bấm [E] để mở Shop.", softHint);
 
             Color prevWalletBg = GUI.backgroundColor;
             GUI.backgroundColor = new Color(0.84f, 0.62f, 0.14f, 1f);
-            if (GUI.Button(new Rect(shopBox.x + 8f, shopBox.y + 50f, shopBox.width - 16f, 28f), "💼 Đổi Vàng → Xu & Xem Lịch Sử Giao Dịch [K]", s_recipeBtnStyle))
+            if (GUI.Button(new Rect(shopBox.x + 8f, shopBox.y + 76f, shopBox.width - 16f, 30f), "💼 Đổi Vàng → Xu & Lịch Sử Giao Dịch [K]", s_recipeBtnStyle))
             {
                 GUI.FocusControl(null);
                 ProjectShrink.Shop.WalletHistoryAndExchangeUI.OpenWallet(ProjectShrink.Shop.WalletUiTab.Exchange);
@@ -1845,28 +1950,85 @@ public class InventoryManager : MonoBehaviour
         }
         else
         {
-            GUI.Label(new Rect(shopBox.x + 8f, shopBox.y + 4f, shopBox.width - 16f, 20f), $"🛒 CỬA HÀNG NANO (Đang có: {PlayerHealth.Coins} Xu)", s_craftHeaderStyle);
+            GUI.Label(new Rect(shopBox.x + 8f, shopBox.y + 6f, shopBox.width - 16f, 22f), $"🛒 CỬA HÀNG NANO (Đang có: {PlayerHealth.Coins} Xu)", s_craftHeaderStyle);
 
             Color prevShopBg = GUI.backgroundColor;
-            float btnW = (shopBox.width - 24f) * 0.5f;
+            int shopCount = s_nanoShopProducts.Count;
             float btnY = shopBox.y + 30f;
+            float viewH = shopBox.height - 34f;
 
-            GUI.backgroundColor = PlayerHealth.Coins >= 25 ? new Color(0.16f, 0.76f, 0.44f, 1f) : new Color(0.32f, 0.35f, 0.40f, 1f);
-            if (GUI.Button(new Rect(shopBox.x + 8f, btnY, btnW, 46f), "💊 Ống Máu\n(25 Xu)", s_recipeBtnStyle))
+            if (shopCount == 0)
             {
-                BuyShopItem("health_syringe", 25, "Ống Tiêm Sinh Lực (+30 HP)");
+                GUI.Label(new Rect(shopBox.x + 8f, btnY, shopBox.width - 16f, viewH), "Cửa hàng tạm thời chưa có mặt hàng nào.", s_hintStyle);
             }
-
-            GUI.backgroundColor = PlayerHealth.Coins >= 35 ? new Color(0.62f, 0.28f, 0.90f, 1f) : new Color(0.32f, 0.35f, 0.40f, 1f);
-            if (GUI.Button(new Rect(shopBox.x + 16f + btnW, btnY, btnW, 46f), "🧪 Giải Độc\n(35 Xu)", s_recipeBtnStyle))
+            else
             {
-                BuyShopItem("antidote_serum", 35, "Huyết Thanh Giải Độc (-25% Độc)");
+                const int shopCols = 2;
+                int shopRows = Mathf.CeilToInt(shopCount / (float)shopCols);
+                float rowHeight = 50f;
+                float contentW = shopRows > 1 ? shopBox.width - 20f : shopBox.width - 8f;
+                float btnW = (contentW - 16f) * 0.5f;
+
+                shopScrollPos = GUI.BeginScrollView(
+                    new Rect(shopBox.x + 4f, btnY, shopBox.width - 8f, viewH),
+                    shopScrollPos,
+                    new Rect(0f, 0f, contentW, Mathf.Max(viewH, shopRows * rowHeight))
+                );
+
+                for (int pIdx = 0; pIdx < shopCount; pIdx++)
+                {
+                    var prod = s_nanoShopProducts[pIdx];
+                    int shopRow = pIdx / shopCols;
+                    int shopCol = pIdx % shopCols;
+                    float bx = 4f + shopCol * (btnW + 8f);
+                    float by = shopRow * rowHeight;
+
+                    bool outOfStock = (prod.stockCount == 0);
+                    bool canAfford = !outOfStock && PlayerHealth.Coins >= prod.price;
+
+                    GUI.backgroundColor = outOfStock
+                        ? new Color(0.28f, 0.22f, 0.24f, 1f)
+                        : (canAfford
+                            ? (prod.itemId == "antidote_serum" ? new Color(0.62f, 0.28f, 0.90f, 1f) : new Color(0.16f, 0.76f, 0.44f, 1f))
+                            : new Color(0.32f, 0.35f, 0.40f, 1f));
+
+                    string iconPrefix = GetShopIconPrefix(prod.itemId);
+                    string shortTitle = string.IsNullOrEmpty(prod.itemName) ? prod.itemId : prod.itemName;
+                    if (shortTitle.Length > 14) shortTitle = shortTitle.Substring(0, 13) + "…";
+                    string priceLine = outOfStock ? "HẾT HÀNG" : (prod.stockCount > 0 ? $"{prod.price} Xu (còn {prod.stockCount})" : $"{prod.price} Xu");
+
+                    if (GUI.Button(new Rect(bx, by, btnW, 46f), $"{iconPrefix} {shortTitle}\n({priceLine})", s_recipeBtnStyle))
+                    {
+                        if (outOfStock)
+                        {
+                            GameAudioManager.PlayPuzzleError();
+                            ItemPickup.ShowToast($"⚠️ [{prod.itemName}] đã hết hàng trong Cửa Hàng Nano!");
+                        }
+                        else
+                        {
+                            BuyShopItem(prod.itemId, prod.price, !string.IsNullOrEmpty(prod.itemName) ? prod.itemName : prod.itemId, prod);
+                        }
+                    }
+                }
+
+                GUI.EndScrollView();
             }
             GUI.backgroundColor = prevShopBg;
         }
     }
 
-    private void BuyShopItem(string itemId, int costCoins, string displayLabel)
+    private static string GetShopIconPrefix(string itemId)
+    {
+        if (itemId == "health_syringe") return "💊";
+        if (itemId == "antidote_serum") return "🧪";
+        if (itemId == "bandage") return "🩹";
+        if (itemId == "torch") return "🏮";
+        if (itemId == "poison_thorn_spear") return "⚔️";
+        if (itemId == "stone_hammer") return "🔨";
+        return "🛍️";
+    }
+
+    private void BuyShopItem(string itemId, int costCoins, string displayLabel, NanoShopProductEntry prodEntry = null)
     {
         if (ProjectShrink.Shop.ShopManager.Instance == null || ProjectShrink.Shop.ShopManager.Instance.requireNpcToOpen)
         {
@@ -1900,9 +2062,55 @@ public class InventoryManager : MonoBehaviour
 
         if (PlayerHealth.TrySpendCoins(costCoins))
         {
+            if (prodEntry != null && prodEntry.stockCount > 0)
+            {
+                prodEntry.stockCount = Mathf.Max(0, prodEntry.stockCount - 1);
+            }
+
             AddItemById(itemId, 1);
             GameAudioManager.PlayItemPickup();
             ItemPickup.ShowToast($"🛒 Đã mua [{displayLabel}] với giá {costCoins} Xu!");
+
+            string token = GetActiveAuthToken();
+            if (syncWithDatabase && !string.IsNullOrEmpty(token))
+            {
+                StartCoroutine(SendShopPurchaseToBackendRoutine(itemId, 1, token));
+            }
+        }
+    }
+
+    IEnumerator SendShopPurchaseToBackendRoutine(string itemId, int quantity, string token)
+    {
+        string url = $"{apiBaseUrl}/api/shops/buy";
+        string json = $"{{\"npcId\":\"nano_shop\",\"itemId\":\"{itemId}\",\"quantity\":{quantity},\"allowLocalWallet\":true}}";
+        byte[] body = Encoding.UTF8.GetBytes(json);
+
+        using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
+        {
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+            req.SetRequestHeader("Authorization", $"Bearer {token}");
+            req.timeout = 4;
+            yield return req.SendWebRequest();
+        }
+    }
+
+    IEnumerator SyncPlayerCoinsToBackendRoutine(int coins, string token)
+    {
+        s_lastServerUserCoins = coins;
+        string url = $"{apiBaseUrl}/api/v1/game/coins/sync";
+        string json = $"{{\"coins\":{coins}}}";
+        byte[] body = Encoding.UTF8.GetBytes(json);
+
+        using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
+        {
+            req.uploadHandler = new UploadHandlerRaw(body);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+            req.SetRequestHeader("Authorization", $"Bearer {token}");
+            req.timeout = 4;
+            yield return req.SendWebRequest();
         }
     }
 
@@ -2387,6 +2595,65 @@ public class InventoryManager : MonoBehaviour
 
         if (anySuccess)
         {
+            string activeToken = GetActiveAuthToken();
+            if (!string.IsNullOrEmpty(activeToken))
+            {
+                using (UnityWebRequest coinReq = UnityWebRequest.Get($"{apiBaseUrl}/api/v1/game/coins"))
+                {
+                    coinReq.SetRequestHeader("Authorization", $"Bearer {activeToken}");
+                    coinReq.timeout = 4;
+                    yield return coinReq.SendWebRequest();
+                    if (coinReq.result == UnityWebRequest.Result.Success)
+                    {
+                        try
+                        {
+                            var coinEnv = JsonUtility.FromJson<BackendCoinsEnvelope>(coinReq.downloadHandler.text);
+                            if (coinEnv != null && coinEnv.success && coinEnv.data != null)
+                            {
+                                int serverCoins = Mathf.Max(0, coinEnv.data.coins);
+                                if (s_lastServerUserCoins < 0)
+                                {
+                                    s_lastServerUserCoins = serverCoins;
+                                    if (serverCoins != PlayerHealth.Coins)
+                                    {
+                                        s_suppressNextCoinSync = true;
+                                        PlayerHealth.SetCoinsFromServer(serverCoins, false);
+                                        s_suppressNextCoinSync = false;
+                                    }
+                                }
+                                else if (serverCoins != s_lastServerUserCoins)
+                                {
+                                    s_lastServerUserCoins = serverCoins;
+                                    s_suppressNextCoinSync = true;
+                                    PlayerHealth.SetCoinsFromServer(serverCoins, true, $"🪙 Admin Web đã cập nhật số Xu tài khoản: {serverCoins:N0} Xu!");
+                                    s_suppressNextCoinSync = false;
+                                }
+
+                                int serverGold = Mathf.Max(0, coinEnv.data.gold);
+                                if (s_lastServerUserGold < 0)
+                                {
+                                    s_lastServerUserGold = serverGold;
+                                    if (serverGold > PlayerHealth.Gold)
+                                    {
+                                        s_suppressNextGoldSync = true;
+                                        PlayerHealth.SetGoldFromServer(serverGold, false);
+                                        s_suppressNextGoldSync = false;
+                                    }
+                                }
+                                else if (serverGold != s_lastServerUserGold)
+                                {
+                                    s_lastServerUserGold = serverGold;
+                                    s_suppressNextGoldSync = true;
+                                    PlayerHealth.SetGoldFromServer(serverGold, true, $"👑 Admin Web đã cập nhật Đồng Vàng tài khoản: {serverGold:N0} Vàng!");
+                                    s_suppressNextGoldSync = false;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+
             backendReachable = true;
             bool changed = !string.IsNullOrEmpty(lastSyncedSignature) && lastSyncedSignature != combinedJson;
             lastSyncedSignature = combinedJson;
@@ -2411,13 +2678,30 @@ public class InventoryManager : MonoBehaviour
         if (env.data.globalConfig != null)
         {
             var g = env.data.globalConfig;
-            if (g.gameSpeed > 0.1f)
+            if (g.gameSpeed > 0.1f && !ProjectShrink.UI.InGameSettingsMenu.IsMenuOpen && (ProjectShrink.Shop.ShopManager.Instance == null || !ProjectShrink.Shop.ShopManager.Instance.IsShopOpen))
             {
                 Time.timeScale = Mathf.Clamp(g.gameSpeed, 0.2f, 3.0f);
             }
             if (g.enemyDamageMultiplier > 0.01f)
             {
                 enemyDmgMult = g.enemyDamageMultiplier;
+            }
+            if (playerHealth == null)
+                playerHealth = GetComponent<PlayerHealth>() ?? GetComponentInParent<PlayerHealth>() ?? FindAnyObjectByType<PlayerHealth>();
+            if (playerHealth != null && g.shrinkDuration > 0f)
+            {
+                // shrinkDuration: nếu người chơi đang bị độc, tốc độ mất máu / độc nhẹ tỷ lệ nghịch mượt hoặc chuẩn theo config
+                playerHealth.passivePoisonPerSecond = Mathf.Clamp(100f / Mathf.Max(30f, g.shrinkDuration * 12f), 0f, 1.5f);
+                if (g.shrinkDuration >= 30f && playerHealth.passivePoisonPerSecond < 0.01f) playerHealth.passivePoisonPerSecond = 0f;
+            }
+            if (!s_welcomeToastShown && !string.IsNullOrWhiteSpace(g.welcomeMessage))
+            {
+                s_welcomeToastShown = true;
+                ItemPickup.ShowToast($"📢 {g.welcomeMessage}");
+            }
+            if (g.maintenanceMode)
+            {
+                ItemPickup.ShowToast("🛠️ Server đang bật Chế Độ Bảo Trì từ Web Admin!");
             }
         }
 
@@ -2476,6 +2760,203 @@ public class InventoryManager : MonoBehaviour
             {
                 if (enemy != null) enemy.ApplyServerConfig();
             }
+
+            foreach (var drone in ProjectShrink.Security.SecurityDroneAI.ActiveDrones)
+            {
+                if (drone != null) drone.ApplyServerConfig();
+            }
+
+            if (FinalBossAI.ActiveBoss != null)
+            {
+                FinalBossAI.ActiveBoss.ApplyServerConfig();
+            }
+        }
+
+        if (env.data.playerEconomy != null)
+        {
+            var econ = env.data.playerEconomy;
+            if (econ.goldToCoinsRate > 0)
+            {
+                var wm = ProjectShrink.Shop.WalletManager.EnsureInstance();
+                if (wm != null) wm.goldToCoinsRate = econ.goldToCoinsRate;
+            }
+
+            if (!s_economyInitialized)
+            {
+                s_economyInitialized = true;
+                s_lastAppliedCoinsRevision = econ.coinsRevision;
+                s_lastAppliedGoldRevision = econ.goldRevision;
+
+                if (AuthManager.Instance != null && AuthManager.Instance.IsLoggedIn && AuthManager.Instance.CurrentUser != null)
+                {
+                    s_lastServerUserCoins = Mathf.Max(0, AuthManager.Instance.CurrentUser.coins);
+                    if (s_lastServerUserCoins != PlayerHealth.Coins)
+                    {
+                        s_suppressNextCoinSync = true;
+                        PlayerHealth.SetCoinsFromServer(s_lastServerUserCoins, false);
+                        s_suppressNextCoinSync = false;
+                    }
+
+                    s_lastServerUserGold = Mathf.Max(0, AuthManager.Instance.CurrentUser.gold);
+                    if (s_lastServerUserGold != PlayerHealth.Gold)
+                    {
+                        s_suppressNextGoldSync = true;
+                        PlayerHealth.SetGoldFromServer(s_lastServerUserGold, false);
+                        s_suppressNextGoldSync = false;
+                    }
+                }
+                else if (econ.coinsRevision > 0)
+                {
+                    s_suppressNextCoinSync = true;
+                    PlayerHealth.SetCoinsFromServer(econ.liveOverrideCoins, false);
+                    s_suppressNextCoinSync = false;
+                }
+                else if (econ.startingCoins > PlayerHealth.Coins)
+                {
+                    s_suppressNextCoinSync = true;
+                    PlayerHealth.SetCoinsFromServer(econ.startingCoins, false);
+                    s_suppressNextCoinSync = false;
+                }
+
+                if (econ.goldRevision > 0)
+                {
+                    s_suppressNextGoldSync = true;
+                    PlayerHealth.SetGoldFromServer(econ.liveOverrideGold, false);
+                    s_suppressNextGoldSync = false;
+                }
+                else if (econ.startingGold > PlayerHealth.Gold)
+                {
+                    s_suppressNextGoldSync = true;
+                    PlayerHealth.SetGoldFromServer(econ.startingGold, false);
+                    s_suppressNextGoldSync = false;
+                }
+            }
+            else
+            {
+                if (econ.coinsRevision > s_lastAppliedCoinsRevision)
+                {
+                    s_lastAppliedCoinsRevision = econ.coinsRevision;
+                    s_lastServerUserCoins = Mathf.Max(0, econ.liveOverrideCoins);
+                    s_suppressNextCoinSync = true;
+                    PlayerHealth.SetCoinsFromServer(econ.liveOverrideCoins, true, $"🪙 Admin Web đã cập nhật số Xu: {econ.liveOverrideCoins:N0} Xu!");
+                    s_suppressNextCoinSync = false;
+                }
+
+                if (econ.goldRevision > s_lastAppliedGoldRevision)
+                {
+                    s_lastAppliedGoldRevision = econ.goldRevision;
+                    s_lastServerUserGold = Mathf.Max(0, econ.liveOverrideGold);
+                    s_suppressNextGoldSync = true;
+                    PlayerHealth.SetGoldFromServer(econ.liveOverrideGold, true, $"👑 Admin Web đã cập nhật Đồng Vàng: {econ.liveOverrideGold:N0} Vàng!");
+                    s_suppressNextGoldSync = false;
+                }
+            }
+        }
+
+        if (env.data.nanoShop != null)
+        {
+            if (env.data.nanoShop.products != null)
+            {
+                s_nanoShopProducts.Clear();
+                var shopPatches = new List<ProjectShrink.Shop.ShopManager.ServerShopProductPatch>();
+                foreach (var sp in env.data.nanoShop.products)
+                {
+                    if (string.IsNullOrEmpty(sp.itemId)) continue;
+                    s_nanoShopProducts.Add(new NanoShopProductEntry
+                    {
+                        itemId = sp.itemId,
+                        itemName = !string.IsNullOrEmpty(sp.itemName) ? sp.itemName : sp.itemId,
+                        description = sp.description ?? "",
+                        price = Mathf.Max(0, sp.price),
+                        stockCount = sp.stockCount,
+                        currencyType = string.IsNullOrEmpty(sp.currencyType) ? "Gold" : sp.currencyType,
+                    });
+                    shopPatches.Add(new ProjectShrink.Shop.ShopManager.ServerShopProductPatch
+                    {
+                        itemId = sp.itemId,
+                        itemName = !string.IsNullOrEmpty(sp.itemName) ? sp.itemName : sp.itemId,
+                        description = sp.description ?? "",
+                        price = Mathf.Max(1, sp.price),
+                        stockCount = sp.stockCount,
+                        hpRestore = sp.hpRestore,
+                    });
+                }
+
+                if (ProjectShrink.Shop.ShopManager.Instance != null)
+                {
+                    ProjectShrink.Shop.ShopManager.Instance.ApplyServerShopProducts(false, shopPatches);
+                }
+            }
+
+            if (env.data.nanoShop.spawnConfig != null)
+            {
+                var sc = env.data.nanoShop.spawnConfig;
+                ProjectShrink.Shop.ShopNpcInteractable.ApplyServerNpcPlacement(
+                    false,
+                    env.data.nanoShop.name,
+                    sc.spawnMap,
+                    sc.posX,
+                    sc.posY,
+                    sc.posZ,
+                    sc.useCustomPosition,
+                    sc.presetSpot,
+                    sc.snapToGround
+                );
+            }
+            ProjectShrink.Shop.ShopNpcInteractable.ApplyServerNpcDialogue(
+                false, env.data.nanoShop.name, env.data.nanoShop.greetingLine, env.data.nanoShop.farewellLine, env.data.nanoShop.tipLines);
+            if (ProjectShrink.Shop.ShopManager.Instance != null)
+                ProjectShrink.Shop.ShopManager.Instance.ApplyServerShopMeta(false, env.data.nanoShop.name, env.data.nanoShop.greetingLine);
+        }
+
+        if (env.data.vipShop != null)
+        {
+            if (env.data.vipShop.products != null && ProjectShrink.Shop.ShopManager.Instance != null)
+            {
+                var vipPatches = new List<ProjectShrink.Shop.ShopManager.ServerShopProductPatch>();
+                foreach (var sp in env.data.vipShop.products)
+                {
+                    if (string.IsNullOrEmpty(sp.itemId)) continue;
+                    vipPatches.Add(new ProjectShrink.Shop.ShopManager.ServerShopProductPatch
+                    {
+                        itemId = sp.itemId,
+                        itemName = !string.IsNullOrEmpty(sp.itemName) ? sp.itemName : sp.itemId,
+                        description = sp.description ?? "",
+                        price = Mathf.Max(1, sp.price),
+                        stockCount = sp.stockCount,
+                        hpRestore = sp.hpRestore,
+                    });
+                }
+                ProjectShrink.Shop.ShopManager.Instance.ApplyServerShopProducts(true, vipPatches);
+            }
+
+            if (env.data.vipShop.spawnConfig != null)
+            {
+                var sc = env.data.vipShop.spawnConfig;
+                ProjectShrink.Shop.ShopNpcInteractable.ApplyServerNpcPlacement(
+                    true,
+                    env.data.vipShop.name,
+                    sc.spawnMap,
+                    sc.posX,
+                    sc.posY,
+                    sc.posZ,
+                    sc.useCustomPosition,
+                    sc.presetSpot,
+                    sc.snapToGround
+                );
+            }
+            ProjectShrink.Shop.ShopNpcInteractable.ApplyServerNpcDialogue(
+                true, env.data.vipShop.name, env.data.vipShop.greetingLine, env.data.vipShop.farewellLine, env.data.vipShop.tipLines);
+            if (ProjectShrink.Shop.ShopManager.Instance != null)
+                ProjectShrink.Shop.ShopManager.Instance.ApplyServerShopMeta(true, env.data.vipShop.name, env.data.vipShop.greetingLine);
+        }
+
+        if (env.data.enemyMapSpawns != null)
+        {
+            ProjectShrink.Enemies.MapEnemySpawnDirector.ApplyServerMapSpawns(
+                env.data.enemyMapSpawns.mapCounts,
+                env.data.enemyMapSpawns.liveSpawnCommand
+            );
         }
     }
 
@@ -2675,6 +3156,69 @@ public class InventoryManager : MonoBehaviour
         public CharacterAttrsDto character;
         public EnemiesListWrapper enemies;
         public GlobalGameConfigDto globalConfig;
+        public PlayerEconomyDto playerEconomy;
+        public NanoShopDto nanoShop;
+        public NanoShopDto vipShop;
+        public EnemyMapSpawnsDto enemyMapSpawns;
+    }
+
+    [System.Serializable]
+    public class EnemyMapSpawnsDto
+    {
+        public int revision;
+        public List<ProjectShrink.Enemies.MapEnemySpawnDirector.MapCountEntry> mapCounts;
+        public ProjectShrink.Enemies.MapEnemySpawnDirector.LiveSpawnCommand liveSpawnCommand;
+    }
+
+    [System.Serializable]
+    public class NpcSpawnConfigDto
+    {
+        public string spawnMap;
+        public float posX;
+        public float posY;
+        public float posZ;
+        public bool useCustomPosition;
+        public string presetSpot;
+        public bool snapToGround = true;
+    }
+
+    [System.Serializable]
+    public class PlayerEconomyDto
+    {
+        public int startingCoins;
+        public int liveOverrideCoins;
+        public int coinsRevision;
+        public int startingGold;
+        public int liveOverrideGold;
+        public int goldRevision;
+        public int goldToCoinsRate;
+    }
+
+    [System.Serializable]
+    public class NanoShopDto
+    {
+        public string npcId;
+        public string name;
+        public string location;
+        public string greetingLine;
+        public string farewellLine;
+        public List<string> tipLines;
+        public NpcSpawnConfigDto spawnConfig;
+        public List<NanoShopProductDto> products;
+    }
+
+    [System.Serializable]
+    public class NanoShopProductDto
+    {
+        public string itemId;
+        public int price;
+        public string currencyType;
+        public int stockCount;
+        public string itemName;
+        public string description;
+        public float hpRestore;
+        public float poisonReduce;
+        public float damage;
     }
 
     [System.Serializable]
@@ -2771,6 +3315,22 @@ public class InventoryManager : MonoBehaviour
         public string outputItemId;
         public int outputQuantity;
         public List<BackendRecipeIngredientDto> ingredients;
+    }
+
+    [System.Serializable]
+    public class BackendCoinsData
+    {
+        public string username;
+        public int coins;
+        public int gold;
+    }
+
+    [System.Serializable]
+    public class BackendCoinsEnvelope
+    {
+        public bool success;
+        public string message;
+        public BackendCoinsData data;
     }
 
     [System.Serializable]

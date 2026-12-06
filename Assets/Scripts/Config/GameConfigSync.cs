@@ -22,7 +22,7 @@ namespace ProjectShrink.Config
 
         [Header("2. Trạng Thái Đồng Bộ (Read Only)")]
         [SerializeField] private bool isSyncing = false;
-        [SerializeField] private bool isSuccess = false;
+        public bool isSuccess = false;
         [SerializeField] private string lastSyncMessage = "Chưa đồng bộ";
 
         [Header("3. Thông Số Runtime Đã Nhận")]
@@ -47,11 +47,54 @@ namespace ProjectShrink.Config
         }
 
         [System.Serializable]
+        private class NestedCharacterDto
+        {
+            public float maxHP;
+            public float walkSpeed;
+            public float runSpeed;
+            public float attackDamage;
+            public float jumpForce;
+        }
+
+        [System.Serializable]
+        private class NestedEnemyItemDto
+        {
+            public string enemyId;
+            public float hp;
+            public float damage;
+            public float speed;
+            public float attackRange;
+            public float detectionRange;
+        }
+
+        [System.Serializable]
+        private class NestedEnemiesWrapperDto
+        {
+            public System.Collections.Generic.List<NestedEnemyItemDto> enemies;
+        }
+
+        [System.Serializable]
+        private class NestedGlobalDto
+        {
+            public float gameSpeed;
+            public float enemyDamageMultiplier;
+            public float playerHealthBase;
+        }
+
+        [System.Serializable]
+        private class NestedAttrsDataDto
+        {
+            public NestedCharacterDto character;
+            public NestedEnemiesWrapperDto enemies;
+            public NestedGlobalDto globalConfig;
+        }
+
+        [System.Serializable]
         private class ApiResponseWrapper
         {
             public string status;
             public string message;
-            public GameAttributesData data;
+            public NestedAttrsDataDto data;
         }
 
         void Start()
@@ -86,17 +129,36 @@ namespace ProjectShrink.Config
                     string json = request.downloadHandler.text;
                     try
                     {
-                        // Hỗ trợ cả JSON bọc { data: ... } lẫn JSON phẳng
-                        if (json.Contains("\"data\""))
+                        // Hỗ trợ cả JSON chuẩn { data: { character, enemies, globalConfig } } lẫn JSON phẳng
+                        if (json.Contains("\"character\"") || json.Contains("\"globalConfig\""))
                         {
                             ApiResponseWrapper wrapper = JsonUtility.FromJson<ApiResponseWrapper>(json);
                             if (wrapper != null && wrapper.data != null)
                             {
-                                currentAttributes = wrapper.data;
-                            }
-                            else
-                            {
-                                JsonUtility.FromJsonOverwrite(json, currentAttributes);
+                                float dmgMult = (wrapper.data.globalConfig != null && wrapper.data.globalConfig.enemyDamageMultiplier > 0.01f)
+                                    ? wrapper.data.globalConfig.enemyDamageMultiplier
+                                    : 1f;
+
+                                if (wrapper.data.character != null)
+                                {
+                                    if (wrapper.data.character.maxHP > 0f) currentAttributes.playerHealthBase = wrapper.data.character.maxHP;
+                                    if (wrapper.data.character.walkSpeed > 0f) currentAttributes.walkSpeed = wrapper.data.character.walkSpeed;
+                                    if (wrapper.data.character.runSpeed > 0f) currentAttributes.runSpeed = wrapper.data.character.runSpeed;
+                                    if (wrapper.data.character.attackDamage > 0f) currentAttributes.punchDamage = wrapper.data.character.attackDamage;
+                                }
+                                else if (wrapper.data.globalConfig != null && wrapper.data.globalConfig.playerHealthBase > 0f)
+                                {
+                                    currentAttributes.playerHealthBase = wrapper.data.globalConfig.playerHealthBase;
+                                }
+
+                                if (wrapper.data.enemies != null && wrapper.data.enemies.enemies != null && wrapper.data.enemies.enemies.Count > 0)
+                                {
+                                    var first = wrapper.data.enemies.enemies[0];
+                                    if (first.hp > 0f) currentAttributes.enemyHealth = first.hp;
+                                    if (first.damage > 0f) currentAttributes.enemyDamage = first.damage * dmgMult;
+                                    if (first.speed > 0f) currentAttributes.patrolSpeed = first.speed;
+                                    if (first.detectionRange > 0f) currentAttributes.viewRadius = first.detectionRange;
+                                }
                             }
                         }
                         else
@@ -130,14 +192,14 @@ namespace ProjectShrink.Config
         private void ApplyAttributesToEntities(GameAttributesData data)
         {
             // 1. Cập nhật Player
-            PlayerHealth playerHealth = FindFirstObjectByType<PlayerHealth>();
+            PlayerHealth playerHealth = FindAnyObjectByType<PlayerHealth>();
             if (playerHealth != null)
             {
                 playerHealth.maxHealth = data.playerHealthBase;
                 playerHealth.currentHealth = Mathf.Min(playerHealth.currentHealth, playerHealth.maxHealth);
             }
 
-            PlayerController playerCtrl = FindFirstObjectByType<PlayerController>();
+            PlayerController playerCtrl = FindAnyObjectByType<PlayerController>();
             if (playerCtrl != null)
             {
                 playerCtrl.walkSpeed = data.walkSpeed;

@@ -1,0 +1,28 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: afcc8194a720db649ade74ff91bb1804, type: 3}
+  m_Name: DefaultShopCatalog
+  m_EditorClassIdentifier: Assembly-CSharp::ProjectShrink.Shop.ShopCatalog
+  shopTitle: "C\u1EECA H\xC0NG NANO"
+  greetingMessage: "Ch\xE0o ng\u01B0\u1EDDi s\u1ED1ng s\xF3t! D\xF9ng Xu ki\u1EBFm \u0111\u01B0\u1EE3c t\u1EEB qu\xE1i \u0111\u1EC3 mua trang b\u1ECB sinh t\u1ED3n."
+  allowSelling: 1
+  items:
+  - {fileID: 11400000, guid: 383a4ce724022204185ed69c19bff22c, type: 2}
+  - {fileID: 11400000, guid: edc29c2adcde53443b48a6b32f5fe21a, type: 2}
+  - {fileID: 11400000, guid: b9dbeb8053390ae4b9e69298e9815490, type: 2}
+  - {fileID: 11400000, guid: 084a655a3f38da74abfaa44bcf387c0e, type: 2}
+  - {fileID: 11400000, guid: d04763eb45089ad4f8f3961931608842, type: 2}
+  - {fileID: 11400000, guid: 2c0d7dbc311d35942947695b19b8d4c7, type: 2}
+  - {fileID: 11400000, guid: 4b49d38469d8b104aaaf184e6b813c14, type: 2}
+  - {fileID: 11400000, guid: dad1174dca617b54ba4f73b0b1f11b6b, type: 2}
+  - {fileID: 11400000, guid: 580d9fe57e8e4af49be0f3b4c00b6c76, type: 2}
+  - {fileID: 11400000, guid: 2c76c23687d93a849b4da8b299d57d18, type: 2}

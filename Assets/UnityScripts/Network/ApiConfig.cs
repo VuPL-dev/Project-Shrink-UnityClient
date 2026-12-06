@@ -22,12 +22,15 @@ public static class ApiConfig
     // ---- Cloud Save/Load Endpoints ----
     public const string GAME_SAVE    = BASE_URL + "/api/v1/game/save";
     public const string GAME_LOAD    = BASE_URL + "/api/v1/game/load";
+    public const string GAME_COINS   = BASE_URL + "/api/v1/game/coins";
 
-    // ---- Inventory Endpoints ----
+    // ---- Inventory & Shop Endpoints ----
     public const string INVENTORY        = BASE_URL + "/api/inventory";
     public const string INVENTORY_ADD    = BASE_URL + "/api/inventory/add";
     public const string INVENTORY_REMOVE = BASE_URL + "/api/inventory/remove";
     public const string INVENTORY_USE    = BASE_URL + "/api/inventory/use";
+    public const string SHOPS            = BASE_URL + "/api/shops";
+    public const string SHOPS_BUY        = BASE_URL + "/api/shops/buy";
 
     // ---- Wallet, Exchange & Transaction History Endpoints (Player & Admin) ----
     public const string WALLET_GET                = BASE_URL + "/api/v1/wallet";

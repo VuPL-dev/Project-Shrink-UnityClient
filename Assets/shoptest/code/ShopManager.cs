@@ -55,6 +55,18 @@ namespace ProjectShrink.Shop
 
         private ShopCatalog runtimeFallbackCatalog;
         private ShopCatalog runtimeFallbackVipCatalog;
+        private ShopCatalog runtimeNormalCatalogCopy;
+        private ShopCatalog runtimeVipCatalogCopy;
+
+        public class ServerShopProductPatch
+        {
+            public string itemId;
+            public string itemName;
+            public string description;
+            public int price;
+            public int stockCount = -1;
+            public float hpRestore;
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
@@ -97,7 +109,10 @@ namespace ProjectShrink.Shop
             }
 
             ResolveDefaultCatalog();
-            EnsureShopCanvasAndEventSystem();
+            if (!IsLoginScene())
+            {
+                EnsureShopCanvasAndEventSystem();
+            }
         }
 
         private void EnsureShopCanvasAndEventSystem()
@@ -119,7 +134,7 @@ namespace ProjectShrink.Shop
             }
         }
 
-        private static void EnsureInputSystemEventSystem()
+        public static void EnsureInputSystemEventSystem()
         {
             EventSystem es = FindFirstObjectByType<EventSystem>();
             if (es == null)
@@ -134,6 +149,9 @@ namespace ProjectShrink.Shop
                 return;
             }
 
+            if (!es.gameObject.activeSelf) es.gameObject.SetActive(true);
+            if (!es.enabled) es.enabled = true;
+
 #if ENABLE_INPUT_SYSTEM
             StandaloneInputModule legacy = es.GetComponent<StandaloneInputModule>();
             if (legacy != null) Destroy(legacy);
@@ -141,6 +159,13 @@ namespace ProjectShrink.Shop
             {
                 es.gameObject.AddComponent<InputSystemUIInputModule>();
             }
+#else
+            StandaloneInputModule mod = es.GetComponent<StandaloneInputModule>();
+            if (mod == null)
+            {
+                mod = es.gameObject.AddComponent<StandaloneInputModule>();
+            }
+            if (!mod.enabled) mod.enabled = true;
 #endif
         }
 
@@ -160,7 +185,10 @@ namespace ProjectShrink.Shop
             {
                 CloseShop(playSound: false);
             }
-            EnsureShopCanvasAndEventSystem();
+            if (!IsLoginScene())
+            {
+                EnsureShopCanvasAndEventSystem();
+            }
         }
 
         private void Update()
@@ -202,14 +230,20 @@ namespace ProjectShrink.Shop
 
         public ShopCatalog ResolveDefaultCatalog()
         {
+            if (runtimeNormalCatalogCopy != null) return runtimeNormalCatalogCopy;
+
             if (defaultCatalog != null && defaultCatalog.items != null && defaultCatalog.items.Count > 0)
-                return defaultCatalog;
+            {
+                runtimeNormalCatalogCopy = CloneRuntimeCatalog(defaultCatalog);
+                return runtimeNormalCatalogCopy;
+            }
 
             ShopCatalog resCatalog = Resources.Load<ShopCatalog>("Shop/DefaultShopCatalog");
             if (resCatalog != null && resCatalog.items != null && resCatalog.items.Count > 0)
             {
                 defaultCatalog = resCatalog;
-                return defaultCatalog;
+                runtimeNormalCatalogCopy = CloneRuntimeCatalog(resCatalog);
+                return runtimeNormalCatalogCopy;
             }
 
             if (runtimeFallbackCatalog == null)
@@ -222,14 +256,20 @@ namespace ProjectShrink.Shop
 
         public ShopCatalog ResolveDefaultVipCatalog()
         {
+            if (runtimeVipCatalogCopy != null) return runtimeVipCatalogCopy;
+
             if (defaultVipCatalog != null && defaultVipCatalog.items != null && defaultVipCatalog.items.Count > 0)
-                return defaultVipCatalog;
+            {
+                runtimeVipCatalogCopy = CloneRuntimeCatalog(defaultVipCatalog);
+                return runtimeVipCatalogCopy;
+            }
 
             ShopCatalog resCatalog = Resources.Load<ShopCatalog>("Shop/VipShopCatalog");
             if (resCatalog != null && resCatalog.items != null && resCatalog.items.Count > 0)
             {
                 defaultVipCatalog = resCatalog;
-                return defaultVipCatalog;
+                runtimeVipCatalogCopy = CloneRuntimeCatalog(resCatalog);
+                return runtimeVipCatalogCopy;
             }
 
             if (runtimeFallbackVipCatalog == null)
@@ -240,12 +280,130 @@ namespace ProjectShrink.Shop
             return runtimeFallbackVipCatalog;
         }
 
+        private static ShopCatalog CloneRuntimeCatalog(ShopCatalog src)
+        {
+            if (src == null) return null;
+            ShopCatalog copy = Instantiate(src);
+            copy.name = src.name + "_Runtime";
+            copy.items = new List<ShopItemData>();
+            if (src.items != null)
+            {
+                for (int i = 0; i < src.items.Count; i++)
+                {
+                    if (src.items[i] == null) continue;
+                    ShopItemData itemCopy = Instantiate(src.items[i]);
+                    itemCopy.name = src.items[i].name + "_Runtime";
+                    copy.items.Add(itemCopy);
+                }
+            }
+            return copy;
+        }
+
+        public void ApplyServerShopMeta(bool isVipShop, string shopName, string greeting)
+        {
+            ShopCatalog targetCat = isVipShop ? ResolveDefaultVipCatalog() : ResolveDefaultCatalog();
+            if (targetCat == null) return;
+            bool changed = false;
+            if (!string.IsNullOrWhiteSpace(shopName) && targetCat.shopTitle != shopName.Trim().ToUpperInvariant())
+            {
+                targetCat.shopTitle = shopName.Trim().ToUpperInvariant();
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(greeting) && targetCat.greetingMessage != greeting.Trim())
+            {
+                targetCat.greetingMessage = greeting.Trim();
+                changed = true;
+            }
+            if (changed && IsShopOpen) OnShopUpdated?.Invoke();
+        }
+
+        public void ApplyServerShopProducts(bool isVipShop, IList<ServerShopProductPatch> products)
+        {
+            if (products == null) return;
+            ShopCatalog targetCat = isVipShop ? ResolveDefaultVipCatalog() : ResolveDefaultCatalog();
+            if (targetCat == null) return;
+            if (targetCat.items == null) targetCat.items = new List<ShopItemData>();
+
+            HashSet<string> serverIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < products.Count; i++)
+            {
+                if (products[i] != null && !string.IsNullOrWhiteSpace(products[i].itemId))
+                {
+                    serverIds.Add(products[i].itemId.Trim());
+                }
+            }
+
+            // Đồng bộ xóa các mặt hàng đã bị Admin gỡ khỏi danh mục trên Web Portal
+            if (serverIds.Count > 0)
+            {
+                targetCat.items.RemoveAll(it => it == null || string.IsNullOrWhiteSpace(it.itemId) || !serverIds.Contains(it.itemId.Trim()));
+            }
+
+            for (int i = 0; i < products.Count; i++)
+            {
+                ServerShopProductPatch sp = products[i];
+                if (sp == null || string.IsNullOrWhiteSpace(sp.itemId)) continue;
+
+                ShopItemData existing = null;
+                for (int j = 0; j < targetCat.items.Count; j++)
+                {
+                    if (targetCat.items[j] != null && string.Equals(targetCat.items[j].itemId, sp.itemId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        existing = targetCat.items[j];
+                        break;
+                    }
+                }
+
+                if (existing != null)
+                {
+                    existing.buyPrice = Mathf.Max(1, sp.price);
+                    existing.maxStock = sp.stockCount;
+                    if (!string.IsNullOrEmpty(sp.itemName)) existing.displayName = sp.itemName;
+                    if (!string.IsNullOrEmpty(sp.description)) existing.description = sp.description;
+                    if (sp.hpRestore > 0f) existing.healAmount = sp.hpRestore;
+                }
+                else
+                {
+                    ShopItemCategory cat = (sp.itemId == "health_syringe" || sp.itemId == "antidote_serum")
+                        ? ShopItemCategory.Consumable
+                        : ((sp.itemId == "wood" || sp.itemId == "stick" || sp.itemId == "coal" || sp.itemId == "spider_silk" || sp.itemId == "poison_thorn" || sp.itemId == "long_bone")
+                            ? ShopItemCategory.Material
+                            : ShopItemCategory.WeaponTool);
+                    string invType = cat == ShopItemCategory.Consumable ? "Consumable"
+                        : (cat == ShopItemCategory.Material ? "Material"
+                        : (sp.itemId == "poison_thorn_spear" || sp.itemId == "stone_hammer" ? "Weapon" : "Tool"));
+
+                    targetCat.items.Add(MakeRuntimeItem(
+                        sp.itemId,
+                        !string.IsNullOrEmpty(sp.itemName) ? sp.itemName : sp.itemId,
+                        sp.description ?? "",
+                        cat,
+                        Mathf.Max(1, sp.price),
+                        Mathf.Max(0, sp.price / 2),
+                        1,
+                        sp.stockCount,
+                        sp.hpRestore,
+                        invType
+                    ));
+                }
+            }
+
+            if (IsShopOpen)
+            {
+                OnShopUpdated?.Invoke();
+            }
+        }
+
         public void OpenShop(ShopCatalog customCatalog = null, ShopNpcInteractable sourceNpc = null)
         {
             if (IsLoginScene()) return;
             if (PlayerHealth.IsPoisonGameOver) return;
             if (EndingManager.Instance != null && EndingManager.Instance.IsEndingActive) return;
-            if (Map1QuestManager.ActiveTutorialStepLock >= 0) return;
+            if (Map1QuestManager.ActiveTutorialStepLock >= 0)
+            {
+                ItemPickup.ShowToast("⏳ Hãy hoàn thành hướng dẫn cơ bản trước khi mở Cửa Hàng!");
+                return;
+            }
 
             bool transitioningFromNpcDialogue = sourceNpc != null && ShopNpcInteractable.ActiveDialogueNpc == sourceNpc;
             if (PlayerController.IsInputLockedByUI && !IsShopOpen && !transitioningFromNpcDialogue) return;
@@ -270,10 +428,25 @@ namespace ProjectShrink.Shop
                 InventoryManager.Instance.CloseAllWindows();
             }
 
+            // LUÔN dùng bản Catalog runtime (đã được ghi đè giá/vật phẩm từ Web Admin) cho 2 NPC Nam/Nữ,
+            // thay vì ScriptableObject gốc gán trong Inspector (bản gốc không bao giờ nhận cập nhật từ Web).
             bool useVipDefault = sourceNpc != null && sourceNpc.isVipMerchant;
-            ActiveCatalog = (customCatalog != null && customCatalog.items != null && customCatalog.items.Count > 0)
-                ? customCatalog
-                : (useVipDefault ? ResolveDefaultVipCatalog() : ResolveDefaultCatalog());
+            bool customIsBuiltIn = customCatalog == null || customCatalog == defaultCatalog || customCatalog == defaultVipCatalog
+                || (customCatalog.name != null && (customCatalog.name.IndexOf("DefaultShopCatalog", StringComparison.OrdinalIgnoreCase) >= 0
+                    || customCatalog.name.IndexOf("VipShopCatalog", StringComparison.OrdinalIgnoreCase) >= 0));
+            if (sourceNpc != null || customIsBuiltIn)
+            {
+                ActiveCatalog = useVipDefault ? ResolveDefaultVipCatalog() : ResolveDefaultCatalog();
+            }
+            else
+            {
+                ActiveCatalog = (customCatalog.items != null && customCatalog.items.Count > 0)
+                    ? customCatalog
+                    : (useVipDefault ? ResolveDefaultVipCatalog() : ResolveDefaultCatalog());
+            }
+
+            // Kéo dữ liệu mới nhất từ Web Admin ngay khi mở Shop (đề phòng vừa sửa giá 1 giây trước)
+            if (InventoryManager.Instance != null) InventoryManager.Instance.TriggerImmediateShopSync();
             ActiveNpc = sourceNpc;
             IsShopOpen = true;
 
@@ -430,9 +603,39 @@ namespace ProjectShrink.Shop
             string prefix = useGold ? "👑 Đã mua VIP" : "🛒 Đã mua";
             ItemPickup.ShowToast($"{prefix} [{itemLabel}] (-{price:N0} {unitFull})");
 
+            SyncShopPurchaseToBackend(useGold ? "vip_shop" : "nano_shop", item.itemId, qty);
+
             OnItemPurchased?.Invoke(item);
             OnShopUpdated?.Invoke();
             return true;
+        }
+
+        private void SyncShopPurchaseToBackend(string npcId, string itemId, int quantity)
+        {
+            if (AuthManager.Instance == null || !AuthManager.Instance.IsLoggedIn || string.IsNullOrEmpty(AuthManager.Instance.CurrentToken)) return;
+            StartCoroutine(PostShopPurchaseCoroutine(npcId, itemId, quantity, AuthManager.Instance.CurrentToken));
+        }
+
+        private System.Collections.IEnumerator PostShopPurchaseCoroutine(string npcId, string itemId, int quantity, string token)
+        {
+            string baseUrl = ApiConfig.BASE_URL.TrimEnd('/');
+            if (baseUrl.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase))
+            {
+                baseUrl = baseUrl.Substring(0, baseUrl.Length - "/api/v1".Length);
+            }
+            string url = $"{baseUrl}/api/shops/buy";
+            string json = $"{{\"npcId\":\"{npcId}\",\"itemId\":\"{itemId}\",\"quantity\":{Mathf.Max(1, quantity)},\"allowLocalWallet\":true}}";
+            byte[] body = System.Text.Encoding.UTF8.GetBytes(json);
+
+            using (UnityEngine.Networking.UnityWebRequest req = new UnityEngine.Networking.UnityWebRequest(url, "POST"))
+            {
+                req.uploadHandler = new UnityEngine.Networking.UploadHandlerRaw(body);
+                req.downloadHandler = new UnityEngine.Networking.DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                req.SetRequestHeader("Authorization", $"Bearer {token}");
+                req.timeout = 4;
+                yield return req.SendWebRequest();
+            }
         }
 
         private bool AddShopItemToInventory(InventoryManager inv, ShopItemData item, int qty)

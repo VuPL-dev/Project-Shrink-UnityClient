@@ -51,6 +51,44 @@ namespace ProjectShrink.Shop
                 slotButton.onClick.RemoveListener(HandleClicked);
                 slotButton.onClick.AddListener(HandleClicked);
             }
+            EnsureReadablePriceBadgeLayout();
+        }
+
+        private void EnsureReadablePriceBadgeLayout()
+        {
+            if (priceBadgeBg != null)
+            {
+                RectTransform badgeRt = priceBadgeBg.rectTransform;
+                if (badgeRt.sizeDelta.x < 192f)
+                {
+                    badgeRt.sizeDelta = new Vector2(196f, Mathf.Max(46f, badgeRt.sizeDelta.y));
+                }
+            }
+
+            if (coinIconImage != null)
+            {
+                RectTransform coinRt = coinIconImage.rectTransform;
+                coinRt.anchorMin = new Vector2(0f, 0.5f);
+                coinRt.anchorMax = new Vector2(0f, 0.5f);
+                coinRt.pivot = new Vector2(0f, 0.5f);
+                coinRt.anchoredPosition = new Vector2(10f, 0f);
+                coinRt.sizeDelta = new Vector2(22f, 22f);
+            }
+
+            if (priceText != null)
+            {
+                RectTransform pRt = priceText.rectTransform;
+                pRt.anchorMin = Vector2.zero;
+                pRt.anchorMax = Vector2.one;
+                pRt.offsetMin = new Vector2(coinIconImage != null ? 36f : 10f, 4f);
+                pRt.offsetMax = new Vector2(-10f, -4f);
+                priceText.alignment = TextAnchor.MiddleRight;
+                priceText.resizeTextForBestFit = true;
+                priceText.resizeTextMinSize = 11;
+                priceText.resizeTextMaxSize = 19;
+                priceText.horizontalOverflow = HorizontalWrapMode.Wrap;
+                priceText.verticalOverflow = VerticalWrapMode.Truncate;
+            }
         }
 
         private void HandleClicked()
@@ -92,8 +130,9 @@ namespace ProjectShrink.Shop
 
             if (priceText != null)
             {
-                string suffix = useGoldCurrency ? " VÀNG" : "";
-                priceText.text = outOfStock ? "HẾT" : $"{item.buyPrice}{suffix}";
+                EnsureReadablePriceBadgeLayout();
+                string suffix = useGoldCurrency ? " VÀNG" : " XU";
+                priceText.text = outOfStock ? "HẾT HÀNG" : $"{item.buyPrice:N0}{suffix}";
                 priceText.color = outOfStock ? mutedColor : (canAfford ? amberColor : tooExpensiveColor);
             }
 

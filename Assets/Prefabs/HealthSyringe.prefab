@@ -10,15 +10,15 @@ PrefabInstance:
     m_Modifications:
     - target: {fileID: -8679921383154817045, guid: 6676dcba0ae60744d8f056982465b4d9, type: 3}
       propertyPath: m_LocalScale.x
-      value: 0.04
+      value: 0.035
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: 6676dcba0ae60744d8f056982465b4d9, type: 3}
       propertyPath: m_LocalScale.y
-      value: 0.04
+      value: 0.035
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: 6676dcba0ae60744d8f056982465b4d9, type: 3}
       propertyPath: m_LocalScale.z
-      value: 0.04
+      value: 0.035
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: 6676dcba0ae60744d8f056982465b4d9, type: 3}
       propertyPath: m_LocalPosition.x
@@ -114,8 +114,17 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ItemPickup
   itemType: 0
+  customItemId: 
+  customItemName: 
+  customCategory: 
   healAmount: 30
+  coinRewardAmount: 0
+  requireConfirmation: 1
+  pickupRange: 0.28
+  verticalPickupRange: 0.35
   enableFloating: 1
   floatAmplitude: 0.012
   floatSpeed: 3
   rotationSpeed: 65
+  preserveCustomScale: 0
+  targetItemScale: {x: 0.035, y: 0.035, z: 0.035}

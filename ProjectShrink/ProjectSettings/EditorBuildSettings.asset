@@ -8,6 +8,26 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/SampleScene.unity
     guid: 99c9720ab356a0642a771bea13969a05
+  - enabled: 1
+    path: Assets/Models/Model/room2.unity
+    guid: ab499e5041f0fcc469563232659534e0
+  - enabled: 1
+    path: Assets/Scenes/ROM3/ROM3.unity
+    guid: bb18da8bae9095446a6bcc531ac7e43d
+  - enabled: 1
+    path: Assets/Scenes/Room4_Security.unity
+    guid: 01fec54b275126a4aa25ce5bec4293c2
+  - enabled: 1
+    path: Assets/Scenes/Map5.unity
+    guid: a550055005504a559a55005500550055
+  - enabled: 1
+    path: Assets/Scenes/Map6.unity
+    guid: 35c239274d4617e43a4e50adb374de40
+  - enabled: 1
+    path: Assets/Scenes/room7.unity
+    guid: c2873a2d444604745b6f74eed87a599d
+  - enabled: 1
+    path: Assets/Scenes/login.unity
+    guid: bfd7822e4b954774e80ae8476915b3b3
   m_configObjects:
-    com.unity.dt.app-ui: {fileID: 11400000, guid: 1b1c20d82303e4b5781c3ef50ac1449f, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

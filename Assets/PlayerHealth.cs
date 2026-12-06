@@ -266,18 +266,10 @@ public class PlayerHealth : MonoBehaviour
             if (IsPoisonGameOver) return;
         }
 
-        // Phím Test nhanh trong lúc chơi (chỉ hoạt động ngoài bước khóa hướng dẫn đầu game)
+        // Phím Test nhanh trong lúc chơi (Bỏ phím P để tránh trùng với nút bật/tắt Nhiệm Vụ Web [P])
         if (enableTestKeys && !PlayerController.IsInputLockedByUI && Map1QuestManager.ActiveTutorialStepLock < 0)
         {
-            if (InputCompat.GetKeyDown(KeyCode.P))
-            {
-                AddPoison(15f);
-                if (!IsPoisonGameOver)
-                {
-                    ItemPickup.ShowToast($"☠ Độc tố +15% (Hiện tại: {Mathf.RoundToInt(currentPoison)}% / 100%)");
-                }
-            }
-            else if (InputCompat.GetKeyDown(KeyCode.U))
+            if (InputCompat.GetKeyDown(KeyCode.U))
             {
                 ReducePoison(15f);
                 ItemPickup.ShowToast($"🧪 Đã giảm 15% Độc tố (Còn: {Mathf.RoundToInt(currentPoison)}% / 100%)");
@@ -349,6 +341,28 @@ public class PlayerHealth : MonoBehaviour
         return true;
     }
 
+    public static void SetCoinsFromServer(int amount, bool showToast = false, string customToast = null)
+    {
+        EnsureWalletLoaded(0, 0);
+        int clamped = Mathf.Max(0, amount);
+        if (s_savedCoins == clamped && (Instance == null || Instance.currentCoins == clamped)) return;
+
+        s_savedCoins = clamped;
+        SaveCoinsPref();
+        if (Instance != null)
+        {
+            Instance.currentCoins = clamped;
+        }
+
+        OnCoinsChanged?.Invoke(s_savedCoins);
+        if (showToast)
+        {
+            ItemPickup.ShowToast(!string.IsNullOrEmpty(customToast)
+                ? customToast
+                : $"🪙 Số Xu hiện tại: {s_savedCoins} Xu");
+        }
+    }
+
     // =========================================================================
     // API TIỀN TỆ VIP (ĐỒNG VÀNG — DÙNG CHO SHOP VIP NPC NAM & NẠP TIỀN)
     // =========================================================================
@@ -390,6 +404,28 @@ public class PlayerHealth : MonoBehaviour
 
         OnGoldChanged?.Invoke(s_savedGold);
         return true;
+    }
+
+    public static void SetGoldFromServer(int amount, bool showToast = false, string customToast = null)
+    {
+        EnsureWalletLoaded(0, 0);
+        int clamped = Mathf.Max(0, amount);
+        if (s_savedGold == clamped && (Instance == null || Instance.currentGold == clamped)) return;
+
+        s_savedGold = clamped;
+        SaveGoldPref();
+        if (Instance != null)
+        {
+            Instance.currentGold = clamped;
+        }
+
+        OnGoldChanged?.Invoke(s_savedGold);
+        if (showToast)
+        {
+            ItemPickup.ShowToast(!string.IsNullOrEmpty(customToast)
+                ? customToast
+                : $"👑 Số Đồng Vàng hiện tại: {s_savedGold:N0} Vàng");
+        }
     }
 
     // =========================================================================
@@ -505,7 +541,7 @@ public class PlayerHealth : MonoBehaviour
             {
                 alignment = TextAnchor.MiddleCenter,
                 fontStyle = FontStyle.Bold,
-                fontSize = 10
+                fontSize = 13
             };
             cachedHpTextStyle.normal.textColor = Color.white;
         }
@@ -516,7 +552,7 @@ public class PlayerHealth : MonoBehaviour
             {
                 alignment = TextAnchor.MiddleCenter,
                 fontStyle = FontStyle.Bold,
-                fontSize = 10
+                fontSize = 13
             };
             cachedHpShadowStyle.normal.textColor = new Color(0f, 0f, 0f, 0.92f);
         }
@@ -527,7 +563,7 @@ public class PlayerHealth : MonoBehaviour
             {
                 alignment = TextAnchor.MiddleLeft,
                 fontStyle = FontStyle.Normal,
-                fontSize = 9
+                fontSize = 10
             };
             cachedSubHintStyle.normal.textColor = new Color(0.76f, 0.86f, 0.94f, 0.92f);
         }
@@ -538,7 +574,7 @@ public class PlayerHealth : MonoBehaviour
             {
                 alignment = TextAnchor.MiddleLeft,
                 fontStyle = FontStyle.Bold,
-                fontSize = 10
+                fontSize = 12
             };
             cachedCoinStyle.normal.textColor = new Color(1f, 0.86f, 0.26f, 1f);
         }
@@ -549,7 +585,7 @@ public class PlayerHealth : MonoBehaviour
             {
                 alignment = TextAnchor.MiddleRight,
                 fontStyle = FontStyle.Normal,
-                fontSize = 8
+                fontSize = 9
             };
             cachedCoinHintStyle.normal.textColor = new Color(0.82f, 0.72f, 0.98f, 0.90f);
         }
@@ -593,19 +629,26 @@ public class PlayerHealth : MonoBehaviour
     {
         if (!gameObject.activeInHierarchy) return;
 
+        bool hideHudForModal =
+            (InventoryManager.Instance != null && InventoryManager.Instance.isInventoryOpen)
+            || (ProjectShrink.Shop.ShopManager.Instance != null && ProjectShrink.Shop.ShopManager.Instance.IsShopOpen)
+            || ProjectShrink.Shop.ShopNpcInteractable.IsAnyDialogueOpen
+            || ProjectShrink.Shop.WalletHistoryAndExchangeUI.IsWalletOpen
+            || ProjectShrink.UI.InGameSettingsMenu.IsMenuOpen;
+
         // Khi đang thua cuộc do Độc 100%, luôn vẽ và nhận sự kiện Click cho nút Chơi Lại
         if (!IsPoisonGameOver)
         {
             if (!showHealthUI) return;
             if (Event.current.type != EventType.Repaint) return;
-            if (InventoryManager.Instance != null && InventoryManager.Instance.isInventoryOpen) return;
+            if (hideHudForModal) return;
         }
 
         EnsureStylesInitialized();
 
         Matrix4x4 prevMatrix = ProjectShrink.UI.GameHudTheme.BeginScaledGui(out float vW, out float vH);
 
-        if (showHealthUI && (InventoryManager.Instance == null || !InventoryManager.Instance.isInventoryOpen))
+        if (showHealthUI && !hideHudForModal)
         {
             DrawTopLeftStatusCard();
         }
@@ -622,8 +665,8 @@ public class PlayerHealth : MonoBehaviour
     {
         float cardX = 12f;
         float cardY = 10f;
-        float cardW = 226f;
-        float cardH = 80f;
+        float cardW = 304f;
+        float cardH = 92f;
 
         float actualHpFill = maxHealth > 0f ? Mathf.Clamp01(currentHealth / maxHealth) : 0f;
         float actualPoisonFill = maxPoison > 0f ? Mathf.Clamp01(currentPoison / maxPoison) : 0f;
@@ -657,12 +700,12 @@ public class PlayerHealth : MonoBehaviour
         Color cardAccent = actualPoisonFill >= 0.75f ? poisonColor : hpColor;
         ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(cardX, cardY, cardW, cardH), cardAccent, 0.90f);
 
-        float barX = cardX + 9f;
-        float barW = cardW - 16f;
-        float barH = 15f;
+        float barX = cardX + 10f;
+        float barW = cardW - 18f;
+        float barH = 22f;
 
         // --- 1. THANH MÁU (HP) ---
-        float hpBarY = cardY + 6f;
+        float hpBarY = cardY + 8f;
         GUI.color = new Color(0.12f, 0.16f, 0.22f, 0.96f);
         GUI.DrawTexture(new Rect(barX, hpBarY, barW, barH), Texture2D.whiteTexture);
 
@@ -696,7 +739,7 @@ public class PlayerHealth : MonoBehaviour
         GUI.Label(new Rect(barX, hpBarY, barW, barH), cachedHpString, cachedHpTextStyle);
 
         // --- 2. THANH ĐỘC TỐ (0% -> 100%, VÀO GAME CÓ SẴN 10%) ---
-        float poisonBarY = hpBarY + barH + 4f;
+        float poisonBarY = hpBarY + barH + 5f;
         GUI.color = new Color(0.13f, 0.08f, 0.20f, 0.96f);
         GUI.DrawTexture(new Rect(barX, poisonBarY, barW, barH), Texture2D.whiteTexture);
 
@@ -721,9 +764,9 @@ public class PlayerHealth : MonoBehaviour
         GUI.Label(new Rect(barX, poisonBarY, barW, barH), cachedPoisonString, cachedHpTextStyle);
 
         // --- 3. DÒNG TIỀN TỆ (XU & ĐỒNG VÀNG VIP) ---
-        float coinRowY = poisonBarY + barH + 3f;
+        float coinRowY = poisonBarY + barH + 5f;
         GUI.color = new Color(0.18f, 0.15f, 0.06f, 0.78f);
-        GUI.DrawTexture(new Rect(barX, coinRowY, barW, 15f), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(barX, coinRowY, barW, 22f), Texture2D.whiteTexture);
         GUI.color = Color.white;
 
         int liveCoins = currentCoins;
@@ -734,11 +777,7 @@ public class PlayerHealth : MonoBehaviour
             lastCachedGold = liveGold;
             cachedCoinString = $"🪙 {liveCoins} XU  •  👑 {liveGold} VÀNG";
         }
-        GUI.Label(new Rect(barX + 5f, coinRowY, barW * 0.65f, 15f), cachedCoinString, cachedCoinStyle);
-        GUI.Label(new Rect(barX, coinRowY, barW - 4f, 15f), "[V] Giải độc • [E] NPC", cachedCoinHintStyle);
-
-        // --- 4. DÒNG PHÍM TẮT ---
-        GUI.Label(new Rect(barX, coinRowY + 16f, barW, 14f), "[B] Túi • [C] Chế • [K] Ví • [H] Máu • [O] NV", cachedSubHintStyle);
+        GUI.Label(new Rect(barX + 6f, coinRowY, barW - 12f, 22f), cachedCoinString, cachedCoinStyle);
     }
 
     private void DrawPoisonGameOverModal(float vW, float vH)

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 using ProjectShrink.UI;
 
@@ -29,8 +31,8 @@ namespace ProjectShrink.Shop
         [Header("2. Tương Tác")]
         public KeyCode interactKey = KeyCode.E;
 
-        [Tooltip("Khoảng cách (m) tối đa để tương tác. Với scale nhân vật 0.038 ở Map 1-5, khoảng 0.45 - 0.85m là đẹp.")]
-        public float interactDistance = 0.65f;
+        [Tooltip("Khoảng cách (m) tối đa để tương tác khi đứng sát NPC (scale nhân vật 0.038 nên để ~0.10m).")]
+        public float interactDistance = 0.10f;
 
         [Tooltip("Tự động xoay NPC nhìn về phía người chơi khi đứng gần")]
         public bool facePlayerWhenNear = true;
@@ -92,10 +94,241 @@ namespace ProjectShrink.Shop
         public bool IsDialogueOpen => isDialogueOpen;
         public bool IsVipShopNpc => isVipMerchant || (shopCatalog != null && shopCatalog.IsGoldShop);
 
+        private static readonly List<ShopNpcInteractable> s_activeNpcs = new List<ShopNpcInteractable>();
+
+        public class ServerNpcPlacement
+        {
+            public bool isVip;
+            public string displayName;
+            public string spawnMap;
+            public float posX;
+            public float posY;
+            public float posZ;
+            public bool useCustomPosition;
+            public string presetSpot;
+            public bool snapToGround = true;
+        }
+
+        public class ServerNpcDialogue
+        {
+            public string greeting;
+            public string farewell;
+            public List<string> tips;
+        }
+
+        private static readonly Dictionary<bool, ServerNpcPlacement> s_serverNpcPlacements = new Dictionary<bool, ServerNpcPlacement>();
+        private static readonly Dictionary<bool, ServerNpcDialogue> s_serverNpcDialogues = new Dictionary<bool, ServerNpcDialogue>();
+        private static GameObject s_femaleNpcTemplate;
+        private static GameObject s_maleNpcTemplate;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
         {
             ActiveDialogueNpc = null;
+            s_activeNpcs.Clear();
+            s_serverNpcPlacements.Clear();
+            s_serverNpcDialogues.Clear();
+            s_femaleNpcTemplate = null;
+            s_maleNpcTemplate = null;
+        }
+
+        public static void ApplyServerNpcDialogue(bool isVip, string displayName, string greeting, string farewell, List<string> tips)
+        {
+            s_serverNpcDialogues[isVip] = new ServerNpcDialogue
+            {
+                greeting = greeting ?? "",
+                farewell = farewell ?? "",
+                tips = tips
+            };
+            ShopNpcInteractable[] all = FindObjectsByType<ShopNpcInteractable>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (all[i] != null && all[i].isVipMerchant == isVip) all[i].ApplyDialogueOverride(displayName);
+            }
+        }
+
+        private void ApplyDialogueOverride(string displayName)
+        {
+            if (!string.IsNullOrWhiteSpace(displayName)) npcDisplayName = displayName.Trim();
+            if (!s_serverNpcDialogues.TryGetValue(isVipMerchant, out ServerNpcDialogue d) || d == null) return;
+            if (!string.IsNullOrWhiteSpace(d.greeting)) greetingLine = d.greeting.Trim();
+            if (!string.IsNullOrWhiteSpace(d.farewell)) farewellLine = d.farewell.Trim();
+            if (d.tips != null && d.tips.Count > 0) survivalTipLines = d.tips.ToArray();
+        }
+
+        public static void ApplyServerNpcPlacement(bool isVip, string displayName, string spawnMap, float posX, float posY, float posZ, bool useCustomPosition, string presetSpot = "", bool snapToGround = true)
+        {
+            s_serverNpcPlacements[isVip] = new ServerNpcPlacement
+            {
+                isVip = isVip,
+                displayName = displayName ?? "",
+                spawnMap = spawnMap ?? "",
+                posX = posX,
+                posY = posY,
+                posZ = posZ,
+                useCustomPosition = useCustomPosition,
+                presetSpot = presetSpot ?? "",
+                snapToGround = snapToGround
+            };
+            SyncAllNpcsForActiveScene();
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        private static void RegisterNpcPlacementSceneHook()
+        {
+            SceneManager.sceneLoaded -= OnSceneLoadedForNpcPlacement;
+            SceneManager.sceneLoaded += OnSceneLoadedForNpcPlacement;
+        }
+
+        private static void OnSceneLoadedForNpcPlacement(Scene scene, LoadSceneMode mode)
+        {
+            SyncAllNpcsForActiveScene();
+        }
+
+        public static void SyncAllNpcsForActiveScene()
+        {
+            string activeScene = SceneManager.GetActiveScene().name;
+            if (string.Equals(activeScene, "login", StringComparison.OrdinalIgnoreCase)) return;
+
+            // Đảm bảo lưu lại bản mẫu DontDestroyOnLoad để có thể spawn sang Map 2..7 khi Admin điều chỉnh vị trí NPC
+            ShopNpcInteractable[] allInScene = FindObjectsByType<ShopNpcInteractable>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < allInScene.Length; i++)
+            {
+                ShopNpcInteractable npc = allInScene[i];
+                if (npc == null) continue;
+                npc.CacheCrossSceneTemplateIfNeeded();
+            }
+
+            foreach (var kv in s_serverNpcPlacements)
+            {
+                bool isVip = kv.Key;
+                ServerNpcPlacement cfg = kv.Value;
+                if (cfg == null) continue;
+
+                // Tìm NPC cùng loại trong Scene hiện tại
+                ShopNpcInteractable match = null;
+                for (int i = 0; i < allInScene.Length; i++)
+                {
+                    if (allInScene[i] != null && allInScene[i].isVipMerchant == isVip)
+                    {
+                        match = allInScene[i];
+                        break;
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(cfg.displayName) && match != null)
+                {
+                    match.npcDisplayName = cfg.displayName;
+                }
+
+                if (!cfg.useCustomPosition || string.IsNullOrWhiteSpace(cfg.spawnMap))
+                {
+                    if (match != null && !match.gameObject.activeSelf) match.gameObject.SetActive(true);
+                    continue;
+                }
+
+                bool isTargetScene = MatchesSceneName(activeScene, cfg.spawnMap);
+                if (isTargetScene)
+                {
+                    Vector3 targetPos = ResolveSafeNpcPosition(cfg);
+                    if (match == null)
+                    {
+                        GameObject template = isVip ? s_maleNpcTemplate : s_femaleNpcTemplate;
+                        if (template != null)
+                        {
+                            GameObject spawned = Instantiate(template, targetPos, template.transform.rotation);
+                            spawned.name = isVip ? "ShopNPC_Male_Web" : "ShopNPC_Female_Web";
+                            spawned.SetActive(true);
+                            match = spawned.GetComponent<ShopNpcInteractable>();
+                        }
+                    }
+                    if (match != null)
+                    {
+                        match.transform.position = targetPos;
+                        if (!match.gameObject.activeSelf) match.gameObject.SetActive(true);
+                        if (!string.IsNullOrWhiteSpace(cfg.displayName)) match.npcDisplayName = cfg.displayName;
+                        match.ApplyDialogueOverride(null);
+                    }
+                }
+                else
+                {
+                    // Admin đã chuyển NPC này sang Map khác -> ẩn ở Map không thuộc cấu hình
+                    if (match != null && match.gameObject.activeSelf)
+                    {
+                        match.gameObject.SetActive(false);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Tọa độ NPC an toàn: tự hạ/nâng Y về mặt sàn thật của Map (Map 6, 7 có sàn động) và kéo X/Z vào trong biên phòng
+        /// để NPC không bao giờ chìm dưới đất hoặc nằm ngoài tường.
+        /// </summary>
+        private static Vector3 ResolveSafeNpcPosition(ServerNpcPlacement cfg)
+        {
+            Vector3 p = new Vector3(cfg.posX, cfg.posY, cfg.posZ);
+            PlayerController pc = PlayerController.Instance;
+            if (pc == null) return p;
+
+            if (cfg.snapToGround && Mathf.Abs(p.y - pc.groundY) > 0.30f)
+            {
+                p.y = pc.groundY;
+            }
+            if (pc.limitToRoom)
+            {
+                if (pc.maxX > pc.minX + 0.20f) p.x = Mathf.Clamp(p.x, pc.minX + 0.05f, pc.maxX - 0.05f);
+                if (pc.maxZ > pc.minZ + 0.20f) p.z = Mathf.Clamp(p.z, pc.minZ + 0.05f, pc.maxZ - 0.05f);
+            }
+            return p;
+        }
+
+        private static bool MatchesSceneName(string activeScene, string targetScene)
+        {
+            if (string.Equals(activeScene, targetScene, StringComparison.OrdinalIgnoreCase)) return true;
+            string a = (activeScene ?? "").Trim().ToLowerInvariant();
+            string t = (targetScene ?? "").Trim().ToLowerInvariant();
+            if ((t == "map1" || t == "room1") && a == "samplescene") return true;
+            if ((t == "map2" || t == "room2") && a == "room2") return true;
+            if ((t == "map3" || t == "room3") && a == "room3") return true;
+            if ((t == "map4" || t == "room4") && a.Contains("room4")) return true;
+            if ((t == "map5" || t == "room5") && a == "map5") return true;
+            if ((t == "map6" || t == "room6") && a == "map6") return true;
+            if ((t == "map7" || t == "room7") && a == "room7") return true;
+            return false;
+        }
+
+        private void CacheCrossSceneTemplateIfNeeded()
+        {
+            if (isVipMerchant && s_maleNpcTemplate == null)
+            {
+                bool wasActive = gameObject.activeSelf;
+                gameObject.SetActive(false);
+                s_maleNpcTemplate = Instantiate(gameObject);
+                gameObject.SetActive(wasActive);
+                s_maleNpcTemplate.name = "Template_ShopNPC_Male";
+                s_maleNpcTemplate.SetActive(false);
+                DontDestroyOnLoad(s_maleNpcTemplate);
+            }
+            else if (!isVipMerchant && s_femaleNpcTemplate == null)
+            {
+                bool wasActive = gameObject.activeSelf;
+                gameObject.SetActive(false);
+                s_femaleNpcTemplate = Instantiate(gameObject);
+                gameObject.SetActive(wasActive);
+                s_femaleNpcTemplate.name = "Template_ShopNPC_Female";
+                s_femaleNpcTemplate.SetActive(false);
+                DontDestroyOnLoad(s_femaleNpcTemplate);
+            }
+        }
+
+        private float GetEffectiveInteractThreshold(float extraBuffer = 0f)
+        {
+            float baseDist = Mathf.Clamp(interactDistance, 0.06f, 0.11f);
+            float worldMul = PlayerController.Instance != null
+                ? Mathf.Clamp(PlayerController.Instance.worldScaleMultiplier, 0.5f, 4.0f)
+                : 1.0f;
+            return baseDist * worldMul + Mathf.Max(0f, extraBuffer);
         }
 
         public bool IsPlayerWithinDistance(float extraBuffer = 0f)
@@ -104,12 +337,32 @@ namespace ProjectShrink.Shop
             if (player == null) return false;
 
             Vector3 delta = player.position - transform.position;
-            float threshold = Mathf.Max(0.15f, interactDistance) + Mathf.Max(0f, extraBuffer);
-            float verticalLimit = Mathf.Max(0.8f, threshold * 2f);
+            float threshold = GetEffectiveInteractThreshold(extraBuffer);
+            float verticalLimit = Mathf.Max(0.25f, threshold * 2f);
             if (Mathf.Abs(delta.y) > verticalLimit) return false;
 
             delta.y = 0f;
             return delta.sqrMagnitude <= (threshold * threshold);
+        }
+
+        private bool IsClosestInRangeNpc()
+        {
+            Transform player = ResolvePlayerTransform();
+            if (player == null) return false;
+            Vector3 pPos = player.position;
+            Vector3 myDelta = pPos - transform.position;
+            myDelta.y = 0f;
+            float mySqr = myDelta.sqrMagnitude;
+
+            for (int i = 0; i < s_activeNpcs.Count; i++)
+            {
+                ShopNpcInteractable other = s_activeNpcs[i];
+                if (other == null || other == this || !other.isActiveAndEnabled || !other.isPlayerInRange) continue;
+                Vector3 d = pPos - other.transform.position;
+                d.y = 0f;
+                if (d.sqrMagnitude < mySqr - 1e-6f) return false;
+            }
+            return true;
         }
 
         private Transform ResolvePlayerTransform()
@@ -128,6 +381,11 @@ namespace ProjectShrink.Shop
 
         private void Awake()
         {
+            if (interactDistance > 0.12f || interactDistance < 0.05f)
+            {
+                interactDistance = 0.10f;
+            }
+
             // Sửa tự động nếu npcAnimator bị kéo nhầm sang file asset (.fbx) ngoài Scene
             if (npcAnimator == null || !npcAnimator.gameObject.scene.IsValid() || !npcAnimator.transform.IsChildOf(transform))
             {
@@ -146,38 +404,160 @@ namespace ProjectShrink.Shop
             CacheAnimatorParameters();
         }
 
+        private void OnEnable()
+        {
+            if (!s_activeNpcs.Contains(this)) s_activeNpcs.Add(this);
+        }
+
+        private void Start()
+        {
+            TryApplyDefaultColoredMaterial();
+            ApplyDialogueOverride(null);
+            SyncAllNpcsForActiveScene();
+            StartCoroutine(DelayedPlacementResync());
+        }
+
+        // PlayerController / giới hạn phòng thường khởi tạo muộn hơn NPC -> đồng bộ lại vị trí sau khi Map đã sẵn sàng
+        private System.Collections.IEnumerator DelayedPlacementResync()
+        {
+            yield return new WaitForSeconds(0.6f);
+            SyncAllNpcsForActiveScene();
+            yield return new WaitForSeconds(1.6f);
+            SyncAllNpcsForActiveScene();
+        }
+
         private bool IsFemaleNpcModel()
         {
             return name.IndexOf("female", StringComparison.OrdinalIgnoreCase) >= 0
                 || npcDisplayName.IndexOf("nữ", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        private static bool IsSrpActive()
+        {
+            return GraphicsSettings.currentRenderPipeline != null;
+        }
+
+        private static Shader ResolveActiveLitShader()
+        {
+            if (IsSrpActive())
+            {
+                return Shader.Find("Universal Render Pipeline/Lit")
+                    ?? Shader.Find("Universal Render Pipeline/Simple Lit")
+                    ?? Shader.Find("Standard");
+            }
+            return Shader.Find("Standard")
+                ?? Shader.Find("Legacy Shaders/Diffuse");
+        }
+
+        private static bool NeedsPipelineMaterialFix(Material mat)
+        {
+            if (mat == null || mat.shader == null || !mat.shader.isSupported) return true;
+            string shaderName = mat.shader.name ?? "";
+            if (shaderName.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+
+            if (IsSrpActive())
+            {
+                if (shaderName.IndexOf("Universal Render Pipeline", StringComparison.OrdinalIgnoreCase) < 0) return true;
+                bool hasBase = mat.HasProperty("_BaseMap") && mat.GetTexture("_BaseMap") != null;
+                bool hasMain = mat.HasProperty("_MainTex") && mat.GetTexture("_MainTex") != null;
+                return !hasBase && !hasMain;
+            }
+            else
+            {
+                // Built-in Render Pipeline: URP shaders render magenta! Must use Built-in Standard / Diffuse
+                if (shaderName.IndexOf("Universal Render Pipeline", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                return mat.HasProperty("_MainTex") && mat.GetTexture("_MainTex") == null;
+            }
+        }
+
+        private static Texture ExtractFirstTexture(Material mat, params string[] propNames)
+        {
+            if (mat == null) return null;
+            for (int i = 0; i < propNames.Length; i++)
+            {
+                string prop = propNames[i];
+                if (mat.HasProperty(prop))
+                {
+                    Texture t = mat.GetTexture(prop);
+                    if (t != null) return t;
+                }
+            }
+            return null;
+        }
+
         private void TryApplyDefaultColoredMaterial()
         {
             string matPath = IsFemaleNpcModel() ? "Npc/Mat_ShopNPC_Female" : "Npc/Mat_ShopNPC_Male";
             Material coloredMat = Resources.Load<Material>(matPath);
-            if (coloredMat == null) return;
+            Shader activeLit = ResolveActiveLitShader();
 
             Renderer[] renderers = GetComponentsInChildren<Renderer>(true);
             for (int i = 0; i < renderers.Length; i++)
             {
                 Renderer r = renderers[i];
                 if (r == null) continue;
-                Material cur = r.sharedMaterial;
-                bool missingTexture = cur == null
-                    || (cur.HasProperty("_BaseMap") && cur.GetTexture("_BaseMap") == null)
-                    || (!cur.HasProperty("_BaseMap") && cur.HasProperty("_MainTex") && cur.GetTexture("_MainTex") == null);
-                if (missingTexture)
+
+                Material[] currentMats = r.sharedMaterials;
+                bool anyNeedsFix = currentMats == null || currentMats.Length == 0;
+                if (!anyNeedsFix)
                 {
-                    Material[] mats = new Material[Mathf.Max(1, r.sharedMaterials.Length)];
-                    for (int m = 0; m < mats.Length; m++) mats[m] = coloredMat;
-                    r.sharedMaterials = mats;
+                    for (int m = 0; m < currentMats.Length; m++)
+                    {
+                        if (NeedsPipelineMaterialFix(currentMats[m]))
+                        {
+                            anyNeedsFix = true;
+                            break;
+                        }
+                    }
                 }
+
+                if (!anyNeedsFix) continue;
+
+                Material targetMat = coloredMat;
+                if (targetMat == null || NeedsPipelineMaterialFix(targetMat))
+                {
+                    if (activeLit != null)
+                    {
+                        Texture baseTex = ExtractFirstTexture(targetMat, "_BaseMap", "_MainTex")
+                            ?? ExtractFirstTexture(r.sharedMaterial, "_BaseMap", "_MainTex");
+                        Texture normalTex = ExtractFirstTexture(targetMat, "_BumpMap")
+                            ?? ExtractFirstTexture(r.sharedMaterial, "_BumpMap");
+
+                        Material runtimeMat = new Material(activeLit)
+                        {
+                            name = (targetMat != null ? targetMat.name : name) + "_FixedLit",
+                            color = Color.white
+                        };
+                        if (runtimeMat.HasProperty("_BaseColor")) runtimeMat.SetColor("_BaseColor", Color.white);
+                        if (runtimeMat.HasProperty("_Color")) runtimeMat.SetColor("_Color", Color.white);
+                        if (baseTex != null)
+                        {
+                            if (runtimeMat.HasProperty("_BaseMap")) runtimeMat.SetTexture("_BaseMap", baseTex);
+                            if (runtimeMat.HasProperty("_MainTex")) runtimeMat.SetTexture("_MainTex", baseTex);
+                        }
+                        if (normalTex != null && runtimeMat.HasProperty("_BumpMap"))
+                        {
+                            runtimeMat.SetTexture("_BumpMap", normalTex);
+                            runtimeMat.EnableKeyword("_NORMALMAP");
+                        }
+                        if (runtimeMat.HasProperty("_Glossiness")) runtimeMat.SetFloat("_Glossiness", 0.25f);
+                        if (runtimeMat.HasProperty("_Smoothness")) runtimeMat.SetFloat("_Smoothness", 0.28f);
+                        if (runtimeMat.HasProperty("_Metallic")) runtimeMat.SetFloat("_Metallic", 0.05f);
+                        targetMat = runtimeMat;
+                    }
+                }
+
+                if (targetMat == null) continue;
+
+                Material[] mats = new Material[Mathf.Max(1, r.sharedMaterials.Length)];
+                for (int m = 0; m < mats.Length; m++) mats[m] = targetMat;
+                r.sharedMaterials = mats;
             }
         }
 
         private void OnDisable()
         {
+            s_activeNpcs.Remove(this);
             if (isDialogueOpen)
             {
                 CloseDialogue(playSound: false, unlockInput: true);
@@ -268,7 +648,7 @@ namespace ProjectShrink.Shop
                 return;
             }
 
-            if (isPlayerInRange && CanInteractNow() && InputCompat.GetKeyDown(interactKey))
+            if (isPlayerInRange && IsClosestInRangeNpc() && CanInteractNow() && InputCompat.GetKeyDown(interactKey))
             {
                 BeginInteraction();
             }
@@ -584,27 +964,28 @@ namespace ProjectShrink.Shop
                 return;
             }
 
-            if (!isPlayerInRange) return;
+            if (!isPlayerInRange || !IsClosestInRangeNpc()) return;
             if (!CanInteractNow()) return;
 
             Matrix4x4 prevMatrix = GameHudTheme.BeginScaledGui(out float vW, out float vH);
 
-            float cardW = 244f;
-            float cardH = 48f;
+            float cardW = 296f;
+            float cardH = 54f;
             float cardX = (vW - cardW) * 0.5f;
             float cardY = vH - cardH - 36f;
 
             GameHudTheme.DrawCard(new Rect(cardX, cardY, cardW, cardH), GameHudTheme.AccentAmber, 0.94f);
             string titleIcon = IsVipShopNpc ? "👑" : (enableDialogueBeforeShop ? "💬" : "🛒");
-            string vipSuffix = IsVipShopNpc ? " (VIP)" : "";
+            bool alreadyHasVip = npcDisplayName.IndexOf("vip", StringComparison.OrdinalIgnoreCase) >= 0;
+            string vipSuffix = (IsVipShopNpc && !alreadyHasVip) ? " (VIP)" : "";
             string promptTitle = $"{titleIcon} {npcDisplayName.ToUpper()}{vipSuffix}";
             string promptBtn = enableDialogueBeforeShop
-                ? $"⚡ [Phím {interactKey}] hoặc Click để Trò Chuyện"
+                ? $"⚡ [Phím {interactKey}] hoặc Click để Giao Tiếp"
                 : (IsVipShopNpc ? $"⚡ [Phím {interactKey}] hoặc Click để Mở Shop VIP" : $"⚡ [Phím {interactKey}] hoặc Click để Mở Shop");
 
-            GUI.Label(new Rect(cardX + 10f, cardY + 5f, cardW - 18f, 18f), promptTitle, GameHudTheme.HeaderStyle);
+            GUI.Label(new Rect(cardX + 8f, cardY + 5f, cardW - 16f, 20f), promptTitle, GameHudTheme.HeaderStyle);
 
-            if (GUI.Button(new Rect(cardX + 12f, cardY + 24f, cardW - 24f, 19f), promptBtn, GameHudTheme.PillBtnStyle))
+            if (GUI.Button(new Rect(cardX + 12f, cardY + 27f, cardW - 24f, 21f), promptBtn, GameHudTheme.PillBtnStyle))
             {
                 GUI.FocusControl(null);
                 BeginInteraction();

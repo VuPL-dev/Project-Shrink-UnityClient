@@ -285,7 +285,7 @@ public static class ShopSetupTools
         interactable.npcRoleTitle = isVip ? "Shop VIP • Giao Dịch Đồng Vàng" : "Shop Bình Thường • Giao Dịch Xu";
         interactable.isVipMerchant = isVip;
         interactable.shopCatalog = catalog;
-        interactable.interactDistance = 0.65f;
+        interactable.interactDistance = 0.10f;
         interactable.interactKey = KeyCode.E;
         if (isVip)
         {
@@ -389,9 +389,9 @@ public static class ShopSetupTools
                 }
             }
 
-            if (npc.interactDistance < 0.35f)
+            if (npc.interactDistance > 0.14f)
             {
-                npc.interactDistance = 0.55f;
+                npc.interactDistance = 0.10f;
             }
 
             EditorUtility.SetDirty(npc);
@@ -447,19 +447,20 @@ public static class ShopSetupTools
             }
         }
 
-        Shader urpLit = Shader.Find("Universal Render Pipeline/Lit")
-            ?? Shader.Find("Universal Render Pipeline/Simple Lit")
-            ?? Shader.Find("Standard");
+        bool isSrp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null;
+        Shader litShader = isSrp
+            ? (Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Universal Render Pipeline/Simple Lit") ?? Shader.Find("Standard"))
+            : (Shader.Find("Standard") ?? Shader.Find("Legacy Shaders/Diffuse"));
 
         Material mat = AssetDatabase.LoadAssetAtPath<Material>(matPath);
         if (mat == null)
         {
-            mat = new Material(urpLit);
+            mat = new Material(litShader);
             AssetDatabase.CreateAsset(mat, matPath);
         }
-        else if (urpLit != null && mat.shader != urpLit)
+        else if (litShader != null && mat.shader != litShader)
         {
-            mat.shader = urpLit;
+            mat.shader = litShader;
         }
 
         if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
@@ -475,8 +476,9 @@ public static class ShopSetupTools
             mat.SetFloat("_BumpScale", 1.0f);
             mat.EnableKeyword("_NORMALMAP");
         }
-        if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0.06f);
-        if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.32f);
+        if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0.05f);
+        if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 0.25f);
+        if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.28f);
 
         EditorUtility.SetDirty(mat);
         AssetDatabase.SaveAssets();

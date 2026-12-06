@@ -1,603 +1,768 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.AI;
 using ProjectShrink.AI;
 
 /// <summary>
-/// Trí tuệ Nhân tạo Enemy (Nightmare Beetle / Mutant Rat / Quái Kiến) theo chuẩn FA26SE278:
-/// - FSM hoàn chỉnh: Idle (Nghỉ quan sát), Patrol (Tuần tra theo Waypoints/Lãnh thổ), Alert (Cảnh giác điều tra âm thanh), Chase (Rượt đuổi), Attack (Tấn công cận chiến), Dead (Chết rơi đồ).
-/// - Tuần tra Lãnh thổ thông minh (Territory Patrol AI): Tự động tạo lộ trình tuần tra khép kín qua các Waypoints trong phòng.
-/// - Cảm biến Thị giác (Vision Sensor): Nón nhìn FOV 65° + Raycast kiểm tra vật cản.
-/// - Cảm biến Thính giác (Hearing Sensor): Lắng nghe SoundEmitter khi Player chạy/ném đồ.
-/// - Combat 2 chiều: Đánh Player (PlayerHealth), nhận sát thương (TakeDamage), chết rơi đồ chế tạo/HealthSyringe.
-/// - Thanh máu Visual trên đầu hiển thị Realtime + Hiệu ứng UI sát thương nổi (Combat Text).
+/// Trí tuệ nhân tạo (AI) cho các chủng loài Quái Vật (Bọ Cánh Cứng, Kiến Khổng Lồ, Quái Map 2, Quái Phòng Thủ & Final Boss Proxy - 0 GC Alloc):
+/// - Hỗ trợ Vùng Lãnh Thổ Tuần Tra Riêng, Cảm biến Âm thanh / Thị giác, Phòng thủ Mục tiêu (Map 6) và Proxy cho FinalBossAI (Map 7).
 /// </summary>
 [RequireComponent(typeof(Collider))]
 public class EnemyAI : MonoBehaviour
 {
-    public enum Species { Beetle = 0, Ant = 1 }
-    public enum EnemySpecies { Beetle = 0, Ant = 1 }
-    public enum EnemyState { Idle, Patrol, Alert, Chase, Attack, Dead }
-
     public static readonly List<EnemyAI> ActiveEnemies = new List<EnemyAI>();
+    public static event System.Action<EnemyAI> OnEnemyKilled;
 
-    [Header("0. Thông Tin Quái Vật")]
-    public Species species = Species.Ant;
-    public string enemyName = "Quái Kiến";
+    public enum EnemySpecies { Beetle, Ant, MutantBlueAnt, RhinoBeetle, BlightDrone, FinalBoss }
+    public enum EnemyState { Idle, Patrol, Chase, ReturnToTerritory, Attack, Dead }
 
-    [Header("1. Chỉ Số Chiến Đấu (Combat Stats)")]
-    public float maxHealth = 100f;
-    public float currentHealth = 100f;
-    [Tooltip("Tốc độ bò tuần tra")]
-    public float patrolSpeed = 0.15f;
-    [Tooltip("Tốc độ bò rượt đuổi người chơi")]
-    public float chaseSpeed = 0.32f;
-    public float rotationSpeed = 6f;
-    public float attackDamage = 15f;
-    [Tooltip("Khoảng cách chạm sát vào người chơi để cắn (mét)")]
-    public float attackRange = 0.16f;
-    public float attackCooldown = 1.5f;
+    [Header("1. Chủng Loài & Chỉ Số Quái Vật")]
+    public EnemySpecies species = EnemySpecies.Beetle;
+    public bool preserveCustomScale = false;
+    public string enemyName = "Bọ Cánh Cứng Độc";
+    public float maxHealth = 40f;
+    public float currentHealth = 40f;
+    public float moveSpeed = 0.22f;
+    public float patrolSpeed = 0.14f;
+    public float rotationSpeed = 8f;
 
-    // Tương thích ngược với các Editor Script cũ
-    public float moveSpeed { get => patrolSpeed; set => patrolSpeed = value; }
-    public float detectionRange { get => viewRadius; set => viewRadius = value; }
-    public float minStopDistance = 0.085f;
-        [Header("1.5. Cấu Hình Thanh Máu (Health Bar Settings)")]
-    [Tooltip("Bật/tắt thanh máu nổi trên đầu quái")]
-    public bool showHealthBar = true;
-    [Tooltip("Độ cao của thanh máu trên đầu quái (mét) - Tăng giảm để thanh máu cao hơn")]
-    public float healthBarHeightOffset = 0.075f;
-    [Tooltip("Chiều rộng thanh máu trên đầu (pixel)")]
-    public float healthBarWidth = 140f;
-    [Tooltip("Chiều cao thanh máu trên đầu (pixel)")]
-    public float healthBarHeight = 14f;
-    [Tooltip("Bật thanh máu mục tiêu to rõ ở đỉnh màn hình")]
-    public bool showTopScreenHealthBar = true;
-    [Tooltip("Luôn hiển thị thanh máu đỉnh màn hình kể cả khi chưa chạm trán")]
-    public bool alwaysShowTopBar = true;
-    public float healthBarVisibleDistance = 20.0f;
-    public float minEnemySeparation = 0.085f;
-
-    [Header("2. Cảm Biến Thị Giác (Vision Sensor)")]
-    [Tooltip("Bán kính tầm nhìn (mét) - Quét 1/4 căn phòng (~0.7m)")]
-    public float viewRadius = 0.70f;
-    [Range(0, 360)]
-    [Tooltip("Góc quét hình nón FOV (độ) - Góc nhìn tập trung phía trước")]
-    public float viewAngle = 65f;
-    [Tooltip("Layer vật cản che khuất tầm nhìn (Tường, Cửa)")]
-    public LayerMask obstacleMask;
-
-    [Header("3. Cảm Biến Thính Giác (Hearing Sensor)")]
-    [Tooltip("Bán kính tai nghe tiếng chạy")]
-    public float hearingRadius = 1.1f;
-    [Tooltip("Thời gian cảnh giác điều tra âm thanh (giây)")]
-    public float alertInvestigateDuration = 3.0f;
-
-    [Header("4. Tuần Tra & Lãnh Thổ (Patrol & Territory)")]
-    [Tooltip("Bật chế độ tuần tra theo vùng lãnh thổ")]
+    [Header("2. Vùng Lãnh Thổ Tuần Tra (Territory & Patrol AI)")]
     public bool useTerritoryPatrol = true;
-    [Tooltip("Tâm vùng lãnh thổ tuần tra của quái")]
-    public Vector3 territoryCenter = Vector3.zero;
-    [Tooltip("Bán kính vùng lãnh thổ quái đi tuần")]
+    public Vector3 territoryCenter;
     public float territoryRadius = 0.46f;
-    [Tooltip("Danh sách các điểm Waypoint tuần tra trong Scene")]
-    public Transform[] waypoints;
-    [Tooltip("Cự ly chấp nhận đã đến điểm tuần tra")]
-    public float waypointTolerance = 0.08f;
-    [Tooltip("Thời gian dừng nghỉ quan sát tại mỗi điểm (giây)")]
-    public float waitAtWaypointTime = 1.4f;
-    [Tooltip("Khoảng cách bò tuần tra tới lui nếu không gán Waypoints")]
-    public float patrolDistance = 0.50f;
+    public float patrolPauseDuration = 1.1f;
 
-    [Header("5. Rơi Đồ Khi Chết (Drop Item)")]
+    [Header("3. Phạm Vi Chiến Đấu")]
+    public float detectionRange = 0.50f;
+    public float attackRange = 0.13f;
+    public float minStopDistance = 0.085f;
+    public float attackDamage = 12f;
+    public float attackCooldown = 1.35f;
+    public float hitRadiusBonus = 0f;
+    public float bodySeparationBonus = 0f;
+
+    [Header("4. Rơi Đồ Khi Chết (Drop Item)")]
+    public bool enableDrops = true;
     public GameObject dropItemPrefab;
-    public float dropYOffset = 0.04f;
+    public float dropYOffset = 0.05f;
 
-    [Header("6. Tham Chiếu")]
+    [Header("5. Thanh Máu Di Chuyển Theo Quái Vật")]
+    public bool showHealthBar = true;
+    public float healthBarVisibleDistance = 0.65f;
+    public float healthBarHeightOffset = 0.095f;
+
+    [Header("6. Tham Chiếu & Mở Rộng (Wave Defense / Boss AI)")]
     public Animator animator;
     public Transform targetPlayer;
-    public Transform eyeTransform;
+    public Transform defenseObjectiveTarget;
+    public System.Action<float> onDamageDefenseObjective;
+    public bool externalAIControl = false;
+    public System.Action<float> onExternalDamaged;
+    public System.Action onExternalDeath;
 
-    [Header("7. Trạng Thái Hiện Tại (Read Only)")]
-    [SerializeField] private EnemyState currentState = EnemyState.Patrol;
+    public bool IsDead => currentState == EnemyState.Dead || currentHealth <= 0f;
 
-    private NavMeshAgent navAgent;
-    private Collider enemyCollider;
-    private float lastAttackTime = -999f;
+    private EnemyState currentState = EnemyState.Patrol;
+    private float lastAttackTime = 0f;
     private bool isAttacking = false;
-    private int currentWaypointIndex = 0;
-    private float waypointTimer = 0f;
-    private float alertTimer = 0f;
-    private Vector3 soundInvestigationTarget;
-    private Vector3 spawnPosition;
-    private Vector3 currentPatrolTarget;
-    private int patrolDirection = 1;
-    private Camera mainCamera;
-    private float displayedHealthRatio = 1f;
-
-    // Các điểm Waypoint tuần tra trong vùng lãnh thổ (Zero GC Allocation)
-    private readonly Vector3[] territoryWaypoints = new Vector3[3];
-
-    // Hiệu ứng UI sát thương nổi (Combat Text Floating)
-    private string lastDamageText = "";
-    private float lastDamageTextTime = -999f;
-    private Color lastDamageColor = Color.red;
+    private Collider enemyCollider;
+    private float displayedHealthFill = 1f;
+    private float lastDamageTextTime = -10f;
+    private float lastDamageAmount = 0f;
     private bool hasTakenDamage = false;
+    private GameObject cachedSyringeTemplate;
+    private Camera cachedMainCamera;
+    private PlayerHealth cachedPlayerHealth;
+    private bool isInSampleScene = true;
 
+    [Header("7. Cảm Biến Thị Giác & Thính Giác (Vision & Hearing Sensors)")]
+    public float hearingRadius = 0.85f;
+    public float viewAngle = 65f;
+    public float chaseSpeed { get => moveSpeed; set => moveSpeed = value; }
+    public float viewRadius { get => detectionRange; set => detectionRange = value; }
+
+    private readonly Vector3[] patrolWaypoints = new Vector3[3];
+    private int currentWaypointIndex = 0;
+    private float patrolWaitTimer = 0f;
+    private bool isWaitingAtWaypoint = false;
+    private string currentPlayedAnim = "";
+
+    private static GUIStyle cachedNameStyle;
+    private static GUIStyle cachedNameShadowStyle;
+    private static GUIStyle cachedHpTextStyle;
+    private static GUIStyle cachedDmgStyle;
+    private int lastCachedHpInt = -1;
+    private EnemyState lastCachedStateForTitle = EnemyState.Idle;
+    private string cachedTitleStr = "";
+    private string cachedHpStr = "40 / 40 HP";
+    private string cachedDmgStr = "";
+
+    public bool showTopScreenHealthBar = true;
+    public bool alwaysShowTopBar = true;
     public EnemyState CurrentState => currentState;
-
-    /// <summary>
-    /// Đồng bộ chỉ số máu, sát thương, tốc độ quái từ Web Server & Backend
-    /// </summary>
-    public void ApplyServerConfig()
-    {
-        if (InventoryManager.ServerEnemyCache != null)
-        {
-            string searchType = (species == Species.Beetle) ? "beetle" : "ant";
-            foreach (var kvp in InventoryManager.ServerEnemyCache)
-            {
-                var info = kvp.Value;
-                if (info != null && !string.IsNullOrEmpty(info.enemyId) && info.enemyId.ToLower().Contains(searchType))
-                {
-                    if (info.hp > 0f)
-                    {
-                        float oldMax = maxHealth;
-                        maxHealth = info.hp;
-                        // Nếu quái vừa mới vào game / chưa bị đánh / đang đầy máu -> cập nhật đầy máu theo maxHealth mới
-                        if (!hasTakenDamage || currentHealth >= oldMax - 0.5f)
-                        {
-                            currentHealth = maxHealth;
-                        }
-                        else
-                        {
-                            // Nếu đang trong giao tranh (đã mất máu), giữ nguyên máu hiện tại để không tự hồi máu
-                            currentHealth = Mathf.Clamp(currentHealth, 0f, maxHealth);
-                        }
-                    }
-                    if (info.damage > 0f) attackDamage = info.damage;
-                    if (info.speed > 0f) { patrolSpeed = info.speed; chaseSpeed = info.speed * 2f; }
-                    if (info.attackRange > 0f) attackRange = info.attackRange;
-                    if (info.detectionRange > 0f) viewRadius = info.detectionRange;
-                    Debug.Log($"🌐 [{enemyName}] Đã áp dụng cấu hình Server: HP={maxHealth}, DMG={attackDamage}, Speed={patrolSpeed}");
-                    break;
-                }
-            }
-        }
-    }
-
-    void Awake()
-    {
-        currentHealth = maxHealth;
-        spawnPosition = transform.position;
-        enemyCollider = GetComponent<Collider>();
-        navAgent = GetComponent<NavMeshAgent>();
-
-        if (mainCamera == null)
-            mainCamera = Camera.main;
-
-        if (animator == null)
-            animator = GetComponentInChildren<Animator>();
-
-        if (territoryCenter.sqrMagnitude < 0.001f)
-            territoryCenter = transform.position;
-
-        BuildTerritoryWaypoints();
-
-        // Tự động tạo các điểm Waypoint trực quan trong Scene nếu chưa được gán
-        if ((waypoints == null || waypoints.Length == 0) && useTerritoryPatrol)
-        {
-            CreateRuntimeTerritoryWaypoints();
-        }
-
-        ActiveEnemies.Add(this);
-    }
-
-    [ContextMenu("Tạo Lộ Trình Tuần Tra (Waypoints)")]
-    public void GenerateWaypointsInEditor()
-    {
-        BuildTerritoryWaypoints();
-        CreateRuntimeTerritoryWaypoints();
-    }
-
-    public void BuildTerritoryWaypoints()
-    {
-        if (territoryCenter.sqrMagnitude < 0.001f)
-            territoryCenter = (territoryCenter.sqrMagnitude > 0.001f) ? territoryCenter : ((spawnPosition.sqrMagnitude > 0.001f) ? spawnPosition : transform.position);
-
-        float y = transform.position.y;
-        float r = Mathf.Min(territoryRadius * 0.72f, 0.32f);
-
-        territoryWaypoints[0] = new Vector3(
-            Mathf.Clamp(territoryCenter.x - r * 0.45f, 1.30f, 1.95f),
-            y,
-            Mathf.Clamp(territoryCenter.z - r, -0.65f, 1.82f)
-        );
-        territoryWaypoints[1] = new Vector3(
-            Mathf.Clamp(territoryCenter.x + r * 0.50f, 1.30f, 1.95f),
-            y,
-            Mathf.Clamp(territoryCenter.z, -0.65f, 1.82f)
-        );
-        territoryWaypoints[2] = new Vector3(
-            Mathf.Clamp(territoryCenter.x - r * 0.30f, 1.30f, 1.95f),
-            y,
-            Mathf.Clamp(territoryCenter.z + r, -0.65f, 1.82f)
-        );
-    }
-
-    public void CreateRuntimeTerritoryWaypoints()
-    {
-        string routeName = $"{name}_PatrolRoute";
-        GameObject parentGo = GameObject.Find(routeName);
-        if (parentGo == null)
-        {
-            parentGo = new GameObject(routeName);
-            if (transform.parent != null) parentGo.transform.SetParent(transform.parent);
-        }
-
-        Transform routeParent = parentGo.transform;
-        waypoints = new Transform[territoryWaypoints.Length];
-        for (int i = 0; i < territoryWaypoints.Length; i++)
-        {
-            Transform wp = routeParent.Find($"Waypoint_{i + 1}");
-            if (wp == null)
-            {
-                GameObject wpGo = new GameObject($"Waypoint_{i + 1}");
-                wp = wpGo.transform;
-                wp.SetParent(routeParent);
-                wp.position = territoryWaypoints[i];
-            }
-            waypoints[i] = wp;
-        }
-    }
-
-    void OnDestroy()
-    {
-        ActiveEnemies.Remove(this);
-    }
+    public Transform[] waypoints;
 
     void OnEnable()
     {
+        if (!ActiveEnemies.Contains(this))
+            ActiveEnemies.Add(this);
         SoundEmitter.OnSoundTypeEmitted += HandleSoundHeard;
     }
 
     void OnDisable()
     {
+        ActiveEnemies.Remove(this);
         SoundEmitter.OnSoundTypeEmitted -= HandleSoundHeard;
     }
 
-    void EnsureTargetPlayer()
+    private void HandleSoundHeard(Vector3 soundPos, SoundEmitter.SoundType type, float loudness)
     {
-        if (targetPlayer == null || !targetPlayer.gameObject.activeInHierarchy)
+        if (externalAIControl) return;
+        if (currentState == EnemyState.Dead || currentState == EnemyState.Chase || currentState == EnemyState.Attack) return;
+        float dist = Vector3.Distance(transform.position, soundPos);
+        if (dist <= hearingRadius + loudness * 0.25f)
         {
-            PlayerController localPC = PlayerController.Instance;
-            if (localPC != null && localPC.gameObject.activeInHierarchy)
-            {
-                targetPlayer = localPC.transform;
-                return;
-            }
-
-            GameObject pTag = GameObject.FindWithTag("Player");
-            if (pTag != null && pTag.activeInHierarchy)
-            {
-                targetPlayer = pTag.transform;
-                return;
-            }
-
-            PlayerController[] allPlayers = FindObjectsByType<PlayerController>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-            if (allPlayers.Length > 0)
-            {
-                targetPlayer = allPlayers[0].transform;
-            }
+            isWaitingAtWaypoint = false;
+            SetState(EnemyState.Chase);
+            PlayAnim("walk", 0.15f);
         }
     }
 
     void Start()
     {
-        EnsureTargetPlayer();
-        ApplyServerConfig();
+        string scName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+        isInSampleScene = (scName == "SampleScene" || scName == "Map1");
+
+        if (species == EnemySpecies.FinalBoss || GetComponent<FinalBossAI>() != null || gameObject.name.Contains("Boss_Final"))
+        {
+            species = EnemySpecies.FinalBoss;
+            preserveCustomScale = true;
+            if (string.IsNullOrEmpty(enemyName) || enemyName == "Bọ Cánh Cứng Độc")
+                enemyName = "👑 Thủ Lĩnh Đột Biến";
+        }
+        else if (gameObject.name.Contains("Spider_Boss") || enemyName.Contains("NHỆN KHỔNG LỒ"))
+        {
+            preserveCustomScale = true;
+        }
+        else if (species == EnemySpecies.MutantBlueAnt || gameObject.name.Contains("BlueAnt") || enemyName.Contains("Kiến Băng"))
+        {
+            species = EnemySpecies.MutantBlueAnt;
+            if (string.IsNullOrEmpty(enemyName) || enemyName == "Bọ Cánh Cứng Độc") enemyName = "Kiến Băng Đột Biến";
+        }
+        else if (species == EnemySpecies.RhinoBeetle || gameObject.name.Contains("Rhino") || enemyName.Contains("Tê Giác"))
+        {
+            species = EnemySpecies.RhinoBeetle;
+            if (string.IsNullOrEmpty(enemyName) || enemyName == "Bọ Cánh Cứng Độc") enemyName = "Bọ Tê Giác Hắc Ám";
+        }
+        else if (species == EnemySpecies.BlightDrone || gameObject.name.Contains("Blight") || gameObject.name.Contains("Drone") || enemyName.Contains("Nhện Quỷ"))
+        {
+            species = EnemySpecies.BlightDrone;
+            if (string.IsNullOrEmpty(enemyName) || enemyName == "Bọ Cánh Cứng Độc") enemyName = "Nhện Quỷ Ống Gió";
+        }
+        else if (gameObject.name.Contains("Ant") || enemyName.Contains("Kiến"))
+        {
+            species = EnemySpecies.Ant;
+            if (string.IsNullOrEmpty(enemyName) || enemyName == "Bọ Cánh Cứng Độc") enemyName = "Kiến Khổng Lồ";
+        }
+        else
+        {
+            species = EnemySpecies.Beetle;
+            if (string.IsNullOrEmpty(enemyName)) enemyName = "Bọ Cánh Cứng Độc";
+        }
+
+        if (maxHealth <= 0f) maxHealth = 40f;
+        if (!hasTakenDamage) currentHealth = maxHealth;
+        displayedHealthFill = maxHealth > 0f ? Mathf.Clamp01(currentHealth / maxHealth) : 1f;
+
+        if (!preserveCustomScale && species != EnemySpecies.FinalBoss)
+        {
+            moveSpeed = 0.22f;
+            patrolSpeed = 0.14f;
+
+            if (species == EnemySpecies.Ant || species == EnemySpecies.MutantBlueAnt)
+            {
+                transform.localScale = new Vector3(0.0475f, 0.0475f, 0.0475f);
+                healthBarHeightOffset = 0.058f;
+                territoryRadius = 0.45f;
+                detectionRange = 0.48f;
+                attackRange = 0.12f;
+                minStopDistance = 0.085f;
+            }
+            else
+            {
+                transform.localScale = new Vector3(0.019f, 0.019f, 0.019f);
+                healthBarHeightOffset = 0.052f;
+                territoryRadius = 0.48f;
+                detectionRange = 0.52f;
+                attackRange = 0.13f;
+                minStopDistance = 0.085f;
+            }
+        }
+        if (healthBarVisibleDistance <= 0.1f) healthBarVisibleDistance = 0.65f;
+        dropYOffset = 0.03f;
+
+        if (species != EnemySpecies.FinalBoss && (string.IsNullOrEmpty(enemyName) || !enemyName.Contains("Boss")))
+        {
+            ApplyServerConfig();
+        }
+
+        cachedMainCamera = Camera.main;
+
+        if (territoryCenter.sqrMagnitude < 0.001f)
+        {
+            territoryCenter = transform.position;
+        }
+        BuildTerritoryWaypoints();
+
+        Collider[] allCols = GetComponentsInChildren<Collider>(true);
+        for (int i = 0; i < allCols.Length; i++)
+        {
+            allCols[i].isTrigger = true;
+        }
+
+        enemyCollider = GetComponent<Collider>();
+        if (enemyCollider != null)
+        {
+            enemyCollider.isTrigger = true;
+            if (enemyCollider is CapsuleCollider cc && cc.radius > 1.8f && species != EnemySpecies.FinalBoss)
+            {
+                cc.radius = 1.6f;
+            }
+        }
+
+        if (animator == null)
+            animator = GetComponentInChildren<Animator>();
+
+        if (targetPlayer == null)
+        {
+            PlayerController player = FindAnyObjectByType<PlayerController>();
+            if (player != null)
+            {
+                targetPlayer = player.transform;
+                cachedPlayerHealth = targetPlayer.GetComponent<PlayerHealth>();
+            }
+        }
 
         if (dropItemPrefab == null)
         {
-            dropItemPrefab = Resources.Load<GameObject>("HealthSyringe");
+            ItemPickup existingPickup = FindAnyObjectByType<ItemPickup>();
+            if (existingPickup != null && existingPickup.itemType == ItemPickup.ItemType.Health)
+            {
+                cachedSyringeTemplate = Instantiate(existingPickup.gameObject);
+                cachedSyringeTemplate.name = "SyringeDropTemplate_Hidden";
+                cachedSyringeTemplate.SetActive(false);
+            }
         }
 
         FixMissingMaterials();
-        currentPatrolTarget = GetCurrentPatrolDestination();
-        ChangeState(EnemyState.Patrol);
+
+        if (!externalAIControl)
+        {
+            currentState = useTerritoryPatrol ? EnemyState.Patrol : EnemyState.Idle;
+            UpdateCachedTitleString();
+            PlayAnim(useTerritoryPatrol ? "walk" : "idle1", 0.2f);
+        }
+    }
+
+    public void RebuildWaypoints()
+    {
+        BuildTerritoryWaypoints();
+    }
+
+    private void BuildTerritoryWaypoints()
+    {
+        float y = transform.position.y;
+        float r = Mathf.Min(territoryRadius * 0.72f, 0.30f);
+
+        float clampMinX = 1.36f, clampMaxX = 1.92f, clampMinZ = -0.65f, clampMaxZ = 1.82f;
+        if (!isInSampleScene)
+        {
+            if (PlayerController.Instance != null && PlayerController.Instance.limitToRoom)
+            {
+                clampMinX = PlayerController.Instance.minX + 0.03f;
+                clampMaxX = PlayerController.Instance.maxX - 0.03f;
+                clampMinZ = PlayerController.Instance.minZ + 0.05f;
+                clampMaxZ = PlayerController.Instance.maxZ - 0.05f;
+            }
+            else
+            {
+                clampMinX = territoryCenter.x - r;
+                clampMaxX = territoryCenter.x + r;
+                clampMinZ = territoryCenter.z - r;
+                clampMaxZ = territoryCenter.z + r;
+            }
+        }
+
+        patrolWaypoints[0] = new Vector3(
+            Mathf.Clamp(territoryCenter.x - r * 0.45f, clampMinX, clampMaxX),
+            y,
+            Mathf.Clamp(territoryCenter.z - r, clampMinZ, clampMaxZ)
+        );
+        patrolWaypoints[1] = new Vector3(
+            Mathf.Clamp(territoryCenter.x + r * 0.50f, clampMinX, clampMaxX),
+            y,
+            Mathf.Clamp(territoryCenter.z, clampMinZ, clampMaxZ)
+        );
+        patrolWaypoints[2] = new Vector3(
+            Mathf.Clamp(territoryCenter.x - r * 0.30f, clampMinX, clampMaxX),
+            y,
+            Mathf.Clamp(territoryCenter.z + r, clampMinZ, clampMaxZ)
+        );
+    }
+
+    void OnDestroy()
+    {
+        ActiveEnemies.Remove(this);
+        if (cachedSyringeTemplate != null && cachedSyringeTemplate.scene.IsValid())
+        {
+            Destroy(cachedSyringeTemplate);
+        }
+    }
+
+    void FixMissingMaterials()
+    {
+        ProjectShrink.Rendering.AssetMaterialColorGuard.EnsureEnemyColored(this);
     }
 
     void Update()
     {
-        if (currentState == EnemyState.Dead) return;
-
-        EnsureTargetPlayer();
-
-        // 1. Quét Cảm biến Thị giác FOV liên tục khi chưa đuổi đánh
-        if (currentState != EnemyState.Chase && currentState != EnemyState.Attack)
+        float targetFill = maxHealth > 0f ? Mathf.Clamp01(currentHealth / maxHealth) : 0f;
+        if (Mathf.Abs(displayedHealthFill - targetFill) > 0.0005f)
         {
-            if (targetPlayer != null && CanSeeTarget(targetPlayer))
+            displayedHealthFill = Mathf.Lerp(displayedHealthFill, targetFill, 12f * Time.deltaTime);
+        }
+        else
+        {
+            displayedHealthFill = targetFill;
+        }
+
+        if (externalAIControl) return;
+        if (currentState == EnemyState.Dead) return;
+        if (PlayerController.IsInputLockedByUI) return;
+        if (Map1QuestManager.ActiveTutorialStepLock >= 0) return;
+
+        if ((InventoryManager.Instance != null && (InventoryManager.Instance.isInventoryOpen || InventoryManager.Instance.isCraftingOpen)) ||
+            ItemPickup.ActivePromptItem != null)
+        {
+            return;
+        }
+
+        if (targetPlayer == null)
+        {
+            PlayerController player = FindAnyObjectByType<PlayerController>();
+            if (player != null)
             {
-                Debug.Log($"👁️ [{enemyName}] Phát hiện Người chơi qua Cảm biến Thị giác FOV! Bắt đầu rượt đuổi.");
-                ChangeState(EnemyState.Chase);
+                targetPlayer = player.transform;
+                cachedPlayerHealth = targetPlayer.GetComponent<PlayerHealth>();
+            }
+            if (targetPlayer == null && defenseObjectiveTarget == null) return;
+        }
+
+        // Xác định mục tiêu ưu tiên: nếu có defenseObjectiveTarget (Map 6 bảo vệ Máy Ly Tâm), ưu tiên đánh người chơi nếu ở gần, ngược lại lao tới máy
+        Transform activeTarget = targetPlayer;
+        bool targetingObjective = false;
+        if (defenseObjectiveTarget != null)
+        {
+            float dp = targetPlayer != null ? HorizontalDistance(transform.position, targetPlayer.position) : 999f;
+            if (dp > 0.28f)
+            {
+                activeTarget = defenseObjectiveTarget;
+                targetingObjective = true;
             }
         }
 
-        // 2. Chạy Finite State Machine (FSM)
+        if (activeTarget == null) return;
+
+        float dx = activeTarget.position.x - transform.position.x;
+        float dz = activeTarget.position.z - transform.position.z;
+        float distToTarget = Mathf.Sqrt(dx * dx + dz * dz);
+
+        float tdx = activeTarget.position.x - territoryCenter.x;
+        float tdz = activeTarget.position.z - territoryCenter.z;
+        float distTargetToTerritory = Mathf.Sqrt(tdx * tdx + tdz * tdz);
+
+        bool targetInsideTerritory = targetingObjective || (distTargetToTerritory <= territoryRadius) || (distToTarget <= detectionRange);
+        float effAttackRange = targetingObjective ? Mathf.Max(attackRange, 0.16f) : attackRange;
+
         switch (currentState)
         {
             case EnemyState.Idle:
-                UpdateIdleState();
+                if (targetInsideTerritory)
+                {
+                    SetState(EnemyState.Chase);
+                    PlayAnim("walk", 0.15f);
+                }
+                else if (useTerritoryPatrol)
+                {
+                    SetState(EnemyState.Patrol);
+                    PlayAnim("walk", 0.15f);
+                }
                 break;
+
             case EnemyState.Patrol:
-                UpdatePatrolState();
+                if (targetInsideTerritory)
+                {
+                    isWaitingAtWaypoint = false;
+                    SetState(EnemyState.Chase);
+                    PlayAnim("walk", 0.15f);
+                    break;
+                }
+
+                UpdatePatrolMovement();
                 break;
-            case EnemyState.Alert:
-                UpdateAlertState();
-                break;
+
             case EnemyState.Chase:
-                UpdateChaseState();
+                if (!targetInsideTerritory && distTargetToTerritory > territoryRadius * 1.35f && distToTarget > detectionRange * 1.25f)
+                {
+                    SetState(useTerritoryPatrol ? EnemyState.Patrol : EnemyState.Idle);
+                    PlayAnim(useTerritoryPatrol ? "walk" : "idle1", 0.2f);
+                }
+                else if (distToTarget <= effAttackRange)
+                {
+                    SetState(EnemyState.Attack);
+                }
+                else if (distToTarget > minStopDistance)
+                {
+                    PlayAnim("walk", 0.15f);
+                    Vector3 dir = new Vector3(dx / distToTarget, 0f, dz / distToTarget);
+                    Quaternion targetRot = Quaternion.LookRotation(dir);
+                    transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, rotationSpeed * Time.deltaTime);
+                    transform.position += dir * (moveSpeed * Time.deltaTime);
+                }
+                else
+                {
+                    Vector3 dir = new Vector3(dx / Mathf.Max(0.001f, distToTarget), 0f, dz / Mathf.Max(0.001f, distToTarget));
+                    transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(dir), rotationSpeed * Time.deltaTime);
+                    SetState(EnemyState.Attack);
+                }
                 break;
+
             case EnemyState.Attack:
-                UpdateAttackState();
+                if (distToTarget > effAttackRange * 1.25f && !isAttacking)
+                {
+                    SetState(EnemyState.Chase);
+                    PlayAnim("walk", 0.15f);
+                }
+                else
+                {
+                    if (distToTarget > 0.001f)
+                    {
+                        Vector3 lookDir = new Vector3(dx / distToTarget, 0f, dz / distToTarget);
+                        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(lookDir), rotationSpeed * 2f * Time.deltaTime);
+                    }
+
+                    if (Time.time >= lastAttackTime + attackCooldown && !isAttacking)
+                    {
+                        StartCoroutine(PerformAttackRoutine(targetingObjective));
+                    }
+                }
                 break;
         }
-    }
 
-    #region FSM State Updates
-    void UpdateIdleState()
-    {
-        waypointTimer += Time.deltaTime;
-        if (waypointTimer >= waitAtWaypointTime)
+        if (!isInSampleScene && PlayerController.Instance != null && PlayerController.Instance.limitToRoom)
         {
-            waypointTimer = 0f;
-            ChangeState(EnemyState.Patrol);
+            Vector3 ep = transform.position;
+            ep.x = Mathf.Clamp(ep.x, PlayerController.Instance.minX, PlayerController.Instance.maxX);
+            ep.z = Mathf.Clamp(ep.z, PlayerController.Instance.minZ, PlayerController.Instance.maxZ);
+            transform.position = ep;
+        }
+
+        if (animator == null || animator.runtimeAnimatorController == null)
+        {
+            if (isAttacking)
+            {
+                float pitch = Mathf.Sin((Time.time - lastAttackTime) * 18f) * 16f;
+                Vector3 eul = transform.eulerAngles;
+                transform.eulerAngles = new Vector3(pitch, eul.y, 0f);
+            }
+            else if (currentState == EnemyState.Chase || (currentState == EnemyState.Patrol && !isWaitingAtWaypoint))
+            {
+                float sway = Mathf.Sin(Time.time * 22f) * 4.5f;
+                Vector3 eul = transform.eulerAngles;
+                transform.eulerAngles = new Vector3(0f, eul.y, sway);
+            }
+            else
+            {
+                Vector3 eul = transform.eulerAngles;
+                transform.eulerAngles = new Vector3(0f, eul.y, 0f);
+            }
         }
     }
 
-    void UpdatePatrolState()
+    private static float HorizontalDistance(Vector3 a, Vector3 b)
     {
-        Vector3 targetDest = GetCurrentPatrolDestination();
-        MoveTowards(targetDest, patrolSpeed);
-
-        float dist = Vector3.Distance(new Vector3(transform.position.x, 0, transform.position.z),
-                                      new Vector3(targetDest.x, 0, targetDest.z));
-        if (dist <= waypointTolerance)
-        {
-            AdvanceToNextWaypoint();
-            ChangeState(EnemyState.Idle);
-        }
+        float dx = a.x - b.x;
+        float dz = a.z - b.z;
+        return Mathf.Sqrt(dx * dx + dz * dz);
     }
 
-    void UpdateAlertState()
+    private void UpdatePatrolMovement()
     {
-        MoveTowards(soundInvestigationTarget, patrolSpeed * 1.2f);
-
-        alertTimer += Time.deltaTime;
-        float distToSound = Vector3.Distance(transform.position, soundInvestigationTarget);
-
-        if (distToSound <= waypointTolerance || alertTimer >= alertInvestigateDuration)
+        if (isWaitingAtWaypoint)
         {
-            Debug.Log($"👀 [{enemyName}] Điều tra xong vị trí âm thanh, không thấy gì. Quay về tuần tra.");
-            ChangeState(EnemyState.Patrol);
-        }
-    }
-
-    void UpdateChaseState()
-    {
-        if (targetPlayer == null)
-        {
-            ChangeState(EnemyState.Patrol);
+            PlayAnim("idle1", 0.2f);
+            if (Time.time >= patrolWaitTimer)
+            {
+                isWaitingAtWaypoint = false;
+                currentWaypointIndex = (currentWaypointIndex + 1) % patrolWaypoints.Length;
+                PlayAnim("walk", 0.15f);
+            }
             return;
         }
 
-        float distToPlayer = Vector3.Distance(transform.position, targetPlayer.position);
-        float distPlayerToTerritory = Vector3.Distance(targetPlayer.position, territoryCenter);
+        Vector3 wp = patrolWaypoints[currentWaypointIndex];
+        float wx = wp.x - transform.position.x;
+        float wz = wp.z - transform.position.z;
+        float wDist = Mathf.Sqrt(wx * wx + wz * wz);
 
-        // Mất dấu nếu người chơi rút lui ra xa khỏi lãnh thổ hoặc vượt quá tầm nhìn
-        bool playerEscaped = (useTerritoryPatrol && distPlayerToTerritory > territoryRadius * 1.45f && distToPlayer > viewRadius);
-        bool lostSight = (!CanSeeTarget(targetPlayer) && distToPlayer > viewRadius * 1.4f);
-
-        if (playerEscaped || lostSight)
+        if (wDist <= 0.035f)
         {
-            Debug.Log($"👀 [{enemyName}] Người chơi đã rút lui ra xa ({distToPlayer:F2}m). Hủy truy đuổi, quay về tiếp tục tuần tra.");
-            ChangeState(EnemyState.Patrol);
-            return;
-        }
-
-        MoveTowards(targetPlayer.position, chaseSpeed);
-
-        // Đủ cự ly tấn công
-        if (distToPlayer <= attackRange)
-        {
-            ChangeState(EnemyState.Attack);
-        }
-    }
-
-    void UpdateAttackState()
-    {
-        if (targetPlayer == null)
-        {
-            ChangeState(EnemyState.Patrol);
-            return;
-        }
-
-        RotateTowards(targetPlayer.position);
-
-        float dist = Vector3.Distance(transform.position, targetPlayer.position);
-        if (dist > attackRange * 1.35f && !isAttacking)
-        {
-            ChangeState(EnemyState.Chase);
-            return;
-        }
-
-        if (Time.time >= lastAttackTime + attackCooldown && !isAttacking)
-        {
-            StartCoroutine(PerformAttackRoutine());
-        }
-    }
-    #endregion
-
-    #region Movement Helpers
-    void MoveTowards(Vector3 targetPos, float speed)
-    {
-        targetPos.y = transform.position.y;
-        RotateTowards(targetPos);
-
-        if (navAgent != null && navAgent.isActiveAndEnabled && navAgent.isOnNavMesh)
-        {
-            navAgent.speed = speed;
-            navAgent.SetDestination(targetPos);
+            isWaitingAtWaypoint = true;
+            patrolWaitTimer = Time.time + patrolPauseDuration;
+            PlayAnim("idle1", 0.2f);
         }
         else
         {
-            transform.position = Vector3.MoveTowards(transform.position, targetPos, speed * Time.deltaTime);
-        }
-    }
-
-    void RotateTowards(Vector3 targetPos)
-    {
-        Vector3 dir = (targetPos - transform.position);
-        dir.y = 0;
-        if (dir.sqrMagnitude > 0.0001f)
-        {
-            Quaternion targetRot = Quaternion.LookRotation(dir);
+            PlayAnim("walk", 0.15f);
+            Vector3 moveDir = new Vector3(wx / wDist, 0f, wz / wDist);
+            Quaternion targetRot = Quaternion.LookRotation(moveDir);
             transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, rotationSpeed * Time.deltaTime);
+            transform.position += moveDir * (patrolSpeed * Time.deltaTime);
         }
     }
 
-    void StopMoving()
+    private void SetState(EnemyState newState)
     {
-        if (navAgent != null && navAgent.isActiveAndEnabled && navAgent.isOnNavMesh)
-        {
-            navAgent.ResetPath();
-        }
-    }
-
-    Vector3 GetCurrentPatrolDestination()
-    {
-        if (waypoints != null && waypoints.Length > 0)
-        {
-            int validIdx = currentWaypointIndex % waypoints.Length;
-            if (waypoints[validIdx] != null)
-                return waypoints[validIdx].position;
-        }
-
-        if (useTerritoryPatrol && territoryWaypoints != null && territoryWaypoints.Length > 0)
-        {
-            return territoryWaypoints[currentWaypointIndex % territoryWaypoints.Length];
-        }
-
-        return currentPatrolTarget;
-    }
-
-    void AdvanceToNextWaypoint()
-    {
-        if (waypoints != null && waypoints.Length > 1)
-        {
-            currentWaypointIndex = (currentWaypointIndex + 1) % waypoints.Length;
-        }
-        else if (useTerritoryPatrol && territoryWaypoints != null && territoryWaypoints.Length > 0)
-        {
-            currentWaypointIndex = (currentWaypointIndex + 1) % territoryWaypoints.Length;
-        }
-        else
-        {
-            patrolDirection = -patrolDirection;
-            float targetZ = spawnPosition.z + (patrolDistance * patrolDirection);
-            currentPatrolTarget = new Vector3(spawnPosition.x, spawnPosition.y, targetZ);
-        }
-    }
-    #endregion
-
-    #region State Transition & Animation
-    void ChangeState(EnemyState newState)
-    {
-        if (currentState == EnemyState.Dead) return;
-
+        if (currentState == newState) return;
+        bool wasCalm = (currentState == EnemyState.Idle || currentState == EnemyState.Patrol);
         currentState = newState;
+        UpdateCachedTitleString();
 
-        switch (currentState)
+        if (wasCalm && newState == EnemyState.Chase)
         {
-            case EnemyState.Idle:
-                StopMoving();
-                PlayAnim("idle1", 0.2f);
-                break;
-
-            case EnemyState.Patrol:
-                PlayAnim("walk", 0.15f);
-                break;
-
-            case EnemyState.Alert:
-                PlayAnim("walk", 0.15f);
-                break;
-
-            case EnemyState.Chase:
-                PlayAnim("walk", 0.1f);
-                break;
-
-            case EnemyState.Attack:
-                StopMoving();
-                break;
-
-            case EnemyState.Dead:
-                StopMoving();
-                PlayAnim("death", 0.1f);
-                break;
+            bool isBoss = this is ProjectShrink.Room4.SpiderBossAI || species == EnemySpecies.FinalBoss || (enemyName != null && enemyName.Contains("Boss"));
+            GameAudioManager.PlayEnemyAlert(isBoss);
         }
     }
 
-    void PlayAnim(string stateName, float crossFade = 0.1f)
+    private void UpdateCachedTitleString()
     {
-        if (animator == null) return;
-        animator.CrossFade(stateName, crossFade);
+        lastCachedStateForTitle = currentState;
+        cachedTitleStr = enemyName;
     }
-    #endregion
 
-    #region Combat (TakeDamage, Attack, Die)
-    private IEnumerator PerformAttackRoutine()
+    private static void EnsureStylesInitialized()
+    {
+        if (cachedNameStyle == null)
+        {
+            cachedNameStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold,
+                fontSize = 14
+            };
+            cachedNameStyle.normal.textColor = new Color(1f, 0.92f, 0.55f, 1f);
+        }
+
+        if (cachedNameShadowStyle == null)
+        {
+            cachedNameShadowStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold,
+                fontSize = 14
+            };
+            cachedNameShadowStyle.normal.textColor = new Color(0f, 0f, 0f, 0.92f);
+        }
+
+        if (cachedHpTextStyle == null)
+        {
+            cachedHpTextStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold,
+                fontSize = 13
+            };
+            cachedHpTextStyle.normal.textColor = Color.white;
+        }
+
+        if (cachedDmgStyle == null)
+        {
+            cachedDmgStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold,
+                fontSize = 17
+            };
+        }
+    }
+
+    void OnGUI()
+    {
+        if (!showHealthBar) return;
+        if (PlayerController.IsInputLockedByUI) return;
+        if (Event.current.type != EventType.Repaint) return;
+        if (currentState == EnemyState.Dead && (Time.time - lastDamageTextTime) > 1.2f) return;
+
+        if (cachedMainCamera == null) cachedMainCamera = Camera.main;
+        if (cachedMainCamera == null) return;
+
+        if (targetPlayer == null)
+        {
+            PlayerController player = FindAnyObjectByType<PlayerController>();
+            if (player != null)
+            {
+                targetPlayer = player.transform;
+                cachedPlayerHealth = targetPlayer.GetComponent<PlayerHealth>();
+            }
+        }
+        if (targetPlayer != null)
+        {
+            float dx = targetPlayer.position.x - transform.position.x;
+            float dz = targetPlayer.position.z - transform.position.z;
+            float distToPlayer = Mathf.Sqrt(dx * dx + dz * dz);
+            if (distToPlayer > healthBarVisibleDistance) return;
+        }
+
+        Vector3 headWorldPos = transform.position + Vector3.up * healthBarHeightOffset;
+        Vector3 screenPos = cachedMainCamera.WorldToScreenPoint(headWorldPos);
+
+        if (screenPos.z <= 0f) return;
+
+        EnsureStylesInitialized();
+
+        if (lastCachedStateForTitle != currentState || string.IsNullOrEmpty(cachedTitleStr))
+        {
+            UpdateCachedTitleString();
+        }
+
+        float uiScale = Mathf.Max(1f, Screen.height / 540f);
+        float virtualW = Screen.width / uiScale;
+        float virtualH = Screen.height / uiScale;
+
+        Matrix4x4 prevMatrix = GUI.matrix;
+        GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(uiScale, uiScale, 1f));
+
+        float barWidth = 195f;
+        float barHeight = 22f;
+        float rawX = (screenPos.x / uiScale) - barWidth * 0.5f;
+        float rawY = ((Screen.height - screenPos.y) / uiScale) - barHeight * 0.5f;
+
+        float x = Mathf.Clamp(rawX, 14f, virtualW - barWidth - 14f);
+        float y = Mathf.Clamp(rawY, 32f, virtualH - barHeight - 20f);
+
+        GUI.Label(new Rect(x - 27f, y - 22f, barWidth + 56f, 22f), cachedTitleStr, cachedNameShadowStyle);
+        GUI.Label(new Rect(x - 28f, y - 23f, barWidth + 56f, 22f), cachedTitleStr, cachedNameStyle);
+
+        GUI.color = new Color(0.05f, 0.05f, 0.05f, 0.95f);
+        GUI.DrawTexture(new Rect(x - 2f, y - 2f, barWidth + 4f, barHeight + 4f), Texture2D.whiteTexture);
+
+        GUI.color = new Color(0.20f, 0.14f, 0.14f, 0.95f);
+        GUI.DrawTexture(new Rect(x, y, barWidth, barHeight), Texture2D.whiteTexture);
+
+        float delayedWidth = Mathf.Clamp01(displayedHealthFill) * barWidth;
+        if (delayedWidth > 0.5f)
+        {
+            GUI.color = new Color(1f, 0.75f, 0.15f, 0.9f);
+            GUI.DrawTexture(new Rect(x, y, delayedWidth, barHeight), Texture2D.whiteTexture);
+        }
+
+        float actualFill = maxHealth > 0f ? Mathf.Clamp01(currentHealth / maxHealth) : 0f;
+        if (actualFill > 0.001f)
+        {
+            GUI.color = species == EnemySpecies.Ant
+                ? new Color(0.96f, 0.24f, 0.18f, 1f)
+                : new Color(0.90f, 0.16f, 0.12f, 1f);
+            GUI.DrawTexture(new Rect(x, y, actualFill * barWidth, barHeight), Texture2D.whiteTexture);
+        }
+        GUI.color = Color.white;
+
+        int curHpInt = currentState == EnemyState.Dead ? 0 : Mathf.CeilToInt(Mathf.Max(0f, currentHealth));
+        if (curHpInt != lastCachedHpInt)
+        {
+            lastCachedHpInt = curHpInt;
+            cachedHpStr = curHpInt <= 0
+                ? "ĐÃ HẠ GỤC (0 HP)"
+                : $"{curHpInt} / {Mathf.CeilToInt(maxHealth)} HP";
+        }
+        GUI.Label(new Rect(x, y - 2f, barWidth, barHeight + 4f), cachedHpStr, cachedHpTextStyle);
+
+        float timeSinceHit = Time.time - lastDamageTextTime;
+        if (timeSinceHit < 0.80f && lastDamageAmount > 0f)
+        {
+            float floatUp = timeSinceHit * 34f;
+            float alpha = Mathf.Clamp01(1f - (timeSinceHit / 0.80f));
+            cachedDmgStyle.normal.textColor = new Color(1f, 0.28f, 0.15f, alpha);
+            GUI.Label(new Rect(x, y - 44f - floatUp, barWidth, 24f), cachedDmgStr, cachedDmgStyle);
+        }
+
+        GUI.matrix = prevMatrix;
+    }
+
+    IEnumerator PerformAttackRoutine(bool attackDefenseObjective = false)
     {
         isAttacking = true;
         lastAttackTime = Time.time;
 
+        currentPlayedAnim = "";
         PlayAnim("atack1", 0.08f);
+        bool isBossAtk = this is ProjectShrink.Room4.SpiderBossAI || (enemyName != null && enemyName.Contains("Boss"));
+        GameAudioManager.PlayEnemyAttack(isBossAtk);
 
-        // Chờ đúng thời điểm vung càng cắn (0.45s)
-        yield return new WaitForSeconds(0.45f);
+        yield return new WaitForSeconds(0.4f);
 
-        if (currentState != EnemyState.Dead && targetPlayer != null)
+        if (currentState != EnemyState.Dead)
         {
-            float dist = Vector3.Distance(transform.position, targetPlayer.position);
-            if (dist <= attackRange + 0.04f)
+            if (attackDefenseObjective && defenseObjectiveTarget != null)
             {
-                PlayerController pc = targetPlayer.GetComponent<PlayerController>();
-                PlayerHealth playerHealth = targetPlayer.GetComponent<PlayerHealth>() ?? targetPlayer.GetComponentInParent<PlayerHealth>();
-
-                // Kiểm tra né đòn Miss (Dodge / Evade)
-                if (pc != null && pc.isDodging)
+                float dObj = HorizontalDistance(transform.position, defenseObjectiveTarget.position);
+                if (dObj <= Mathf.Max(attackRange, 0.18f) * 1.4f)
                 {
-                    Debug.Log($"💨 [ENEMY MISS] {enemyName} cắn hụt vì Người chơi đã NÉ ĐÒN!");
-                    ShowDamagePopup("💨 NÉ ĐÒN!", Color.cyan);
-                }
-                else if (playerHealth != null)
-                {
-                    playerHealth.TakeDamage(attackDamage);
-                    Debug.Log($"💥 [ENEMY ATTACK] {enemyName} cắn trúng người chơi! -{attackDamage} HP");
-                    ShowDamagePopup($"💥 CẮN! -{Mathf.CeilToInt(attackDamage)} HP", Color.red);
+                    GameAudioManager.PlayObjectiveDamaged();
+                    onDamageDefenseObjective?.Invoke(attackDamage);
                 }
             }
-            else
+            else if (targetPlayer != null)
             {
-                Debug.Log($"💨 [ENEMY MISS] {enemyName} cắn hụt vì người chơi đã kịp né lùi ra xa! (Cự ly: {dist:F2}m)");
-                ShowDamagePopup("💨 CẮN HỤT!", Color.gray);
+                float dist = HorizontalDistance(transform.position, targetPlayer.position);
+                if (dist <= attackRange * 1.35f)
+                {
+                    if (PlayerController.Instance != null && PlayerController.Instance.isDodging)
+                    {
+                        lastDamageAmount = 0.01f;
+                        lastDamageTextTime = Time.time;
+                        cachedDmgStr = "⚡ NÉ ĐÒN! (MISS)";
+                        GameAudioManager.PlayDodgeSuccess();
+                    }
+                    else
+                    {
+                        if (cachedPlayerHealth == null)
+                        {
+                            cachedPlayerHealth = targetPlayer.GetComponent<PlayerHealth>();
+                            if (cachedPlayerHealth == null) cachedPlayerHealth = targetPlayer.GetComponentInParent<PlayerHealth>();
+                        }
+
+                        if (cachedPlayerHealth != null)
+                        {
+                            cachedPlayerHealth.TakeDamage(attackDamage);
+                            bool isBossEnemy = this is ProjectShrink.Room4.SpiderBossAI || species == EnemySpecies.FinalBoss || (enemyName != null && enemyName.Contains("Boss"));
+                            float poisonHit = isBossEnemy ? 12f
+                                : (species == EnemySpecies.RhinoBeetle ? 10f
+                                : (species == EnemySpecies.Ant ? 5f
+                                : (species == EnemySpecies.MutantBlueAnt ? 7f : 8f)));
+                            cachedPlayerHealth.AddPoison(poisonHit);
+                        }
+                    }
+                }
             }
         }
 
-        yield return new WaitForSeconds(0.35f);
+        yield return new WaitForSeconds(0.4f);
         isAttacking = false;
 
-        if (currentState != EnemyState.Dead && currentState == EnemyState.Attack)
+        if (currentState != EnemyState.Dead)
         {
+            currentPlayedAnim = "";
             PlayAnim("idle1", 0.15f);
         }
     }
@@ -607,336 +772,340 @@ public class EnemyAI : MonoBehaviour
         if (currentState == EnemyState.Dead) return;
 
         hasTakenDamage = true;
-        currentHealth -= damage;
-        Debug.Log($"⚔️ [DAMAGE] {enemyName} nhận {damage} sát thương! Máu còn: {Mathf.Max(0, currentHealth)}/{maxHealth}");
+        currentHealth = Mathf.Max(0f, currentHealth - damage);
+        lastDamageAmount = damage;
+        lastDamageTextTime = Time.time;
+        cachedDmgStr = $"-{Mathf.CeilToInt(damage)} HP";
 
-        ShowDamagePopup($"-{Mathf.CeilToInt(damage)} HP", Color.yellow);
+        onExternalDamaged?.Invoke(damage);
 
         if (currentHealth <= 0f)
         {
             Die();
         }
-        else
+        else if (!externalAIControl)
         {
-            PlayAnim("gethit", 0.05f);
-
-            // Bị đánh lén khi đang tuần tra -> Phản xạ quay lại rượt đuổi người chơi ngay
-            if (targetPlayer != null && (currentState == EnemyState.Patrol || currentState == EnemyState.Idle || currentState == EnemyState.Alert))
+            if (currentState == EnemyState.Patrol || currentState == EnemyState.Idle)
             {
-                ChangeState(EnemyState.Chase);
+                SetState(EnemyState.Chase);
             }
+            currentPlayedAnim = "";
+            PlayAnim("gethit", 0.05f);
         }
     }
 
     void Die()
     {
-        ChangeState(EnemyState.Dead);
-        Debug.Log($"💀 [{enemyName}] Đã bị tiêu diệt!");
+        SetState(EnemyState.Dead);
+
+        if (externalAIControl)
+        {
+            GameAudioManager.PlayEnemyDeath(true);
+            if (enemyCollider != null) enemyCollider.enabled = false;
+            onExternalDeath?.Invoke();
+            OnEnemyKilled?.Invoke(this);
+            return;
+        }
+
+        bool isBossOrElite = this is ProjectShrink.Room4.SpiderBossAI || species == EnemySpecies.RhinoBeetle || (enemyName != null && enemyName.Contains("Boss"));
+        GameAudioManager.PlayEnemyDeath(isBossOrElite);
+
+        // Thưởng Tiền Tệ (Xu) ngay khi tiêu diệt quái + rơi thêm Đồng Xu Vàng trên mặt sàn
+        bool isActualBoss = this is ProjectShrink.Room4.SpiderBossAI || species == EnemySpecies.FinalBoss || (enemyName != null && enemyName.Contains("Boss"));
+        int killCoins = isActualBoss ? 60 : (species == EnemySpecies.RhinoBeetle ? 25 : (species == EnemySpecies.Ant ? 10 : 18));
+        PlayerHealth.AddCoins(killCoins, showToast: false);
+
+        currentPlayedAnim = "";
+        PlayAnim("death", 0.1f);
+
+        if (animator == null || animator.runtimeAnimatorController == null)
+        {
+            transform.rotation = Quaternion.Euler(0f, transform.eulerAngles.y, 180f);
+        }
 
         if (enemyCollider != null)
             enemyCollider.enabled = false;
 
-        DropLoot();
-        Destroy(gameObject, 3.5f);
-    }
-
-    void DropLoot()
-    {
-        Vector3 dropPos = transform.position + Vector3.up * dropYOffset;
-
-        // 1. Rơi Ống Tiêm Sinh Lực (HealthSyringe)
-        if (dropItemPrefab != null)
+        if (enableDrops)
         {
-            GameObject spawnedSyringe = Instantiate(dropItemPrefab, dropPos, Quaternion.identity);
-            spawnedSyringe.name = "HealthSyringe";
-            spawnedSyringe.transform.localScale = new Vector3(0.035f, 0.035f, 0.035f);
+            SpawnLootDrops();
+        }
+        else if (dropItemPrefab != null)
+        {
+            SpawnDroppedSyringeAt(transform.position + Vector3.up * 0.02f);
         }
 
-        // 2. Rơi Nguyên liệu chế tạo (Mạng Nhện / Xương Dài)
-        string materialName = (species == Species.Beetle) ? "spider_silk" : "long_bone";
-        string matPath = $"Prefabs/Items/Item_{materialName}";
-        GameObject matPrefab = Resources.Load<GameObject>(matPath);
-        if (matPrefab != null)
-        {
-            Vector3 matDropPos = dropPos + transform.right * 0.03f;
-            GameObject spawnedMat = Instantiate(matPrefab, matDropPos, Quaternion.identity);
-            spawnedMat.name = $"Item_{materialName}";
-            spawnedMat.transform.localScale = new Vector3(0.04f, 0.04f, 0.04f);
-            Debug.Log($"🎁 [DROP LOOT] {enemyName} rơi nguyên liệu: {materialName}");
-        }
+        OnEnemyKilled?.Invoke(this);
+        Destroy(gameObject, 3.0f);
     }
 
-    public void ShowDamagePopup(string text, Color color)
+    void SpawnLootDrops()
     {
-        lastDamageText = text;
-        lastDamageTextTime = Time.time;
-        lastDamageColor = color;
-    }
-    #endregion
+        float floorItemY = Mathf.Min(transform.position.y + 0.012f, 0.060f);
+        if (!isInSampleScene && PlayerController.Instance != null)
+            floorItemY = PlayerController.Instance.groundY + 0.018f;
 
-        #region GUI Health Bar & Combat Text
-    void OnGUI()
-    {
-        if (currentState == EnemyState.Dead) return;
+        Vector3 basePos = new Vector3(transform.position.x, floorItemY, transform.position.z);
 
-        // Cập nhật tỷ lệ máu mượt mà
-        displayedHealthRatio = Mathf.Lerp(displayedHealthRatio, Mathf.Clamp01(currentHealth / maxHealth), 10f * Time.deltaTime);
-        Color hpColor = (displayedHealthRatio > 0.4f) ? new Color(0.95f, 0.25f, 0.2f, 1f) : new Color(1f, 0.1f, 0.1f, 1f);
+        // Luôn rơi thêm 1 Đồng Xu Vàng Nano lấp lánh (tự động hút khi lại gần, không tốn ô Túi Đồ)
+        int dropCoinBonus = (enemyName != null && enemyName.Contains("Boss")) ? 40 : (species == EnemySpecies.Ant ? 10 : 15);
+        ItemPickup.CreateCoinDrop(dropCoinBonus, new Vector3(basePos.x, basePos.y, basePos.z + 0.055f));
 
-        // -------------------------------------------------------------
-        // A. THANH MÁU MỤC TIÊU Ở ĐỈNH MÀN HÌNH (TOP-CENTER HUD BAR)
-        // -------------------------------------------------------------
-        bool inCombat = (currentState == EnemyState.Chase || currentState == EnemyState.Attack || (Time.time - lastDamageTextTime < 6.0f));
-        if (showTopScreenHealthBar && (alwaysShowTopBar || inCombat))
+        float minX = 1.35f, maxX = 1.94f, minZ = -0.70f, maxZ = 1.84f;
+        if (!isInSampleScene)
         {
-            float topW = 340f;
-            float topH = 20f;
-            float topX = (Screen.width - topW) * 0.5f;
-            float topY = 28f;
-
-            // 1. Viền ngoài đen đậm
-            GUI.color = new Color(0f, 0f, 0f, 0.95f);
-            GUI.DrawTexture(new Rect(topX - 3, topY - 3, topW + 6, topH + 6), Texture2D.whiteTexture);
-
-            // 2. Nền tối
-            GUI.color = new Color(0.12f, 0.13f, 0.16f, 0.95f);
-            GUI.DrawTexture(new Rect(topX, topY, topW, topH), Texture2D.whiteTexture);
-
-            // 3. Thanh máu đổ đầy
-            float topFill = displayedHealthRatio * topW;
-            GUI.color = hpColor;
-            GUI.DrawTexture(new Rect(topX, topY, topFill, topH), Texture2D.whiteTexture);
-
-            // 4. Nhãn tên và chỉ số máu hiển thị to rõ
-            GUIStyle topStyle = new GUIStyle(GUI.skin.label)
+            if (PlayerController.Instance != null && PlayerController.Instance.limitToRoom)
             {
-                alignment = TextAnchor.MiddleCenter,
-                fontStyle = FontStyle.Bold,
-                fontSize = 13
-            };
-
-            string statusText = (currentState == EnemyState.Patrol) ? "Tuần tra" : ((currentState == EnemyState.Chase) ? "Rượt đuổi" : ((currentState == EnemyState.Attack) ? "Tấn công" : "Cảnh giác"));
-            string hpString = $"🐜 {enemyName.ToUpper()}  [{statusText}]  —  {Mathf.CeilToInt(currentHealth)} / {Mathf.CeilToInt(maxHealth)} HP";
-
-            topStyle.normal.textColor = Color.black;
-            GUI.Label(new Rect(topX, topY - 22, topW, 20), hpString, topStyle);
-            topStyle.normal.textColor = Color.yellow;
-            GUI.Label(new Rect(topX - 1, topY - 23, topW, 20), hpString, topStyle);
+                minX = PlayerController.Instance.minX + 0.03f;
+                maxX = PlayerController.Instance.maxX - 0.03f;
+                minZ = PlayerController.Instance.minZ + 0.04f;
+                maxZ = PlayerController.Instance.maxZ - 0.04f;
+            }
+            else
+            {
+                minX = basePos.x - 0.5f;
+                maxX = basePos.x + 0.5f;
+                minZ = basePos.z - 0.5f;
+                maxZ = basePos.z + 0.5f;
+            }
         }
 
-        // -------------------------------------------------------------
-        // B. THANH MÁU NỔI TRÊN ĐẦU QUÁI VẬT (OVERHEAD FLOATING BAR)
-        // -------------------------------------------------------------
-        if (showHealthBar)
+        if (isInSampleScene)
         {
-            if (mainCamera == null) mainCamera = Camera.main;
-            if (mainCamera != null)
+            if (species == EnemySpecies.Ant)
             {
-                Vector3 headPos = transform.position + Vector3.up * healthBarHeightOffset;
-                Vector3 screenPos = mainCamera.WorldToScreenPoint(headPos);
-
-                // Chỉ vẽ khi nằm trong khung nhìn camera phía trước
-                if (screenPos.z > 0 && screenPos.x >= -80 && screenPos.x <= Screen.width + 80)
+                int antsAlive = 0;
+                for (int i = 0; i < ActiveEnemies.Count; i++)
                 {
-                    float width = healthBarWidth;
-                    float height = healthBarHeight;
-                    float x = screenPos.x - width * 0.5f;
-                    float y = Screen.height - screenPos.y - height;
+                    if (ActiveEnemies[i] != null && ActiveEnemies[i] != this && ActiveEnemies[i].species == EnemySpecies.Ant && ActiveEnemies[i].currentHealth > 0f)
+                        antsAlive++;
+                }
 
-                    // 1. Viền ngoài đen đậm có độ dày
-                    GUI.color = new Color(0f, 0f, 0f, 0.95f);
-                    GUI.DrawTexture(new Rect(x - 2, y - 2, width + 4, height + 4), Texture2D.whiteTexture);
-
-                    // 2. Nền thanh tối
-                    GUI.color = new Color(0.12f, 0.12f, 0.15f, 0.95f);
-                    GUI.DrawTexture(new Rect(x, y, width, height), Texture2D.whiteTexture);
-
-                    // 3. Thanh máu màu đỏ tươi / cam rực rỡ
-                    float barFill = displayedHealthRatio * width;
-                    GUI.color = hpColor;
-                    GUI.DrawTexture(new Rect(x, y, barFill, height), Texture2D.whiteTexture);
-
-                    // 4. Nhãn tên và chỉ số máu hiển thị sắc nét phía trên thanh
-                    GUIStyle labelStyle = new GUIStyle(GUI.skin.label)
-                    {
-                        alignment = TextAnchor.MiddleCenter,
-                        fontStyle = FontStyle.Bold,
-                        fontSize = 11
-                    };
-
-                    labelStyle.normal.textColor = Color.black;
-                    GUI.Label(new Rect(x, y - 18, width, 16), $"🐜 {enemyName}: {Mathf.CeilToInt(currentHealth)}/{Mathf.CeilToInt(maxHealth)}", labelStyle);
-                    labelStyle.normal.textColor = (currentHealth < 20f) ? Color.yellow : Color.white;
-                    GUI.Label(new Rect(x - 1, y - 19, width, 16), $"🐜 {enemyName}: {Mathf.CeilToInt(currentHealth)}/{Mathf.CeilToInt(maxHealth)}", labelStyle);
-
-                    // 5. Mũi tên tam giác vàng chỉ thẳng vào đỉnh đầu quái
-                    GUIStyle arrowStyle = new GUIStyle(GUI.skin.label)
-                    {
-                        alignment = TextAnchor.MiddleCenter,
-                        fontStyle = FontStyle.Bold,
-                        fontSize = 11
-                    };
-                    arrowStyle.normal.textColor = Color.yellow;
-                    GUI.Label(new Rect(screenPos.x - 10, y + height, 20, 14), "▼", arrowStyle);
-
-                    // 6. Hiệu ứng UI sát thương / tấn công nổi (Damage Popup)
-                    if (Time.time - lastDamageTextTime < 1.35f && !string.IsNullOrEmpty(lastDamageText))
-                    {
-                        float elapsed = Time.time - lastDamageTextTime;
-                        float floatY = y - 36f - (elapsed * 24f);
-                        GUIStyle combatStyle = new GUIStyle(GUI.skin.label)
-                        {
-                            alignment = TextAnchor.MiddleCenter,
-                            fontStyle = FontStyle.Bold,
-                            fontSize = 15
-                        };
-                        combatStyle.normal.textColor = Color.black;
-                        GUI.Label(new Rect(x - 45f + 1, floatY + 1, width + 90f, 22f), lastDamageText, combatStyle);
-                        combatStyle.normal.textColor = lastDamageColor;
-                        GUI.Label(new Rect(x - 45f, floatY, width + 90f, 22f), lastDamageText, combatStyle);
-                    }
+                if (antsAlive > 0)
+                {
+                    Vector3 stonePos = new Vector3(Mathf.Clamp(basePos.x - 0.05f, minX, maxX), basePos.y, basePos.z);
+                    Vector3 stickPos = new Vector3(Mathf.Clamp(basePos.x + 0.05f, minX, maxX), basePos.y, basePos.z);
+                    ItemPickup.CreateWorldDropById("stone", stonePos);
+                    ItemPickup.CreateWorldDropById("stick", stickPos);
+                    ItemPickup.ShowToast("🪨 Kiến bị hạ! Rơi [Khối Đá] & [Cây Gậy Gỗ]!");
+                }
+                else
+                {
+                    Vector3 ropePos = new Vector3(Mathf.Clamp(basePos.x - 0.05f, minX, maxX), basePos.y, basePos.z);
+                    ItemPickup.CreateWorldDropById("rope", ropePos);
+                    ItemPickup.ShowToast("🪢 Kiến thứ 2 bị hạ! Rơi [Dây Thừng] — Đã đủ đồ chế tạo Búa Đá!");
                 }
             }
+            else
+            {
+                Vector3 silkPos = new Vector3(Mathf.Clamp(basePos.x - 0.06f, minX, maxX), basePos.y, basePos.z);
+                Vector3 thornPos = new Vector3(Mathf.Clamp(basePos.x + 0.06f, minX, maxX), basePos.y, basePos.z);
+                Vector3 syringePos = new Vector3(basePos.x, basePos.y, Mathf.Clamp(basePos.z - 0.06f, minZ, maxZ));
+                ItemPickup.CreateWorldDropItem(ItemPickup.ItemType.SpiderSilk, silkPos);
+                ItemPickup.CreateWorldDropItem(ItemPickup.ItemType.PoisonThorn, thornPos);
+                SpawnDroppedSyringeAt(syringePos);
+                ItemPickup.ShowToast("👑 ĐÃ HẠ BOSS BỌ CÁNH CỨNG! Rơi [Mạng Nhện], [Gai Độc] & [Ống Tiêm]!");
+            }
+            return;
         }
 
-        GUI.color = Color.white;
-    }
-    #endregion
-
-    #region Sensors (Vision & Hearing)
-    public bool CanSeeTarget(Transform target)
-    {
-        if (target == null) return false;
-
-        Vector3 eyePos = eyeTransform != null ? eyeTransform.position : transform.position + Vector3.up * 0.04f;
-        Vector3 targetPos = target.position + Vector3.up * 0.04f;
-
-        float distToTarget = Vector3.Distance(eyePos, targetPos);
-        if (distToTarget > viewRadius) return false;
-
-        Vector3 dirToTarget = (targetPos - eyePos);
-        float angleToTarget = Vector3.Angle(transform.forward, dirToTarget.normalized);
-        if (angleToTarget > viewAngle * 0.5f) return false;
-
-        if (Physics.Raycast(eyePos, dirToTarget.normalized, out RaycastHit hit, distToTarget, obstacleMask))
+        if (species == EnemySpecies.Ant)
         {
-            if (hit.transform != target && !hit.transform.IsChildOf(target))
+            ItemPickup.CreateWorldDropItem(ItemPickup.ItemType.LongBone, basePos);
+            ItemPickup.ShowToast("🦴 Kiến Khổng Lồ đã bị tiêu diệt! Rơi ra [Xương Dài]!");
+        }
+        else if (species == EnemySpecies.MutantBlueAnt)
+        {
+            Vector3 bonePos = new Vector3(Mathf.Clamp(basePos.x - 0.06f, minX, maxX), basePos.y, basePos.z);
+            Vector3 silkPos = new Vector3(Mathf.Clamp(basePos.x + 0.06f, minX, maxX), basePos.y, basePos.z);
+            ItemPickup.CreateWorldDropItem(ItemPickup.ItemType.LongBone, bonePos);
+            ItemPickup.CreateWorldDropItem(ItemPickup.ItemType.SpiderSilk, silkPos);
+            ItemPickup.ShowToast("❄️ Kiến Băng Đột Biến đã bị tiêu diệt! Rơi ra [Xương Dài] & [Mạng Nhện]!");
+        }
+        else if (species == EnemySpecies.RhinoBeetle)
+        {
+            Vector3 thornPos = new Vector3(Mathf.Clamp(basePos.x - 0.075f, minX, maxX), basePos.y, basePos.z);
+            Vector3 bonePos = new Vector3(Mathf.Clamp(basePos.x + 0.075f, minX, maxX), basePos.y, basePos.z);
+            Vector3 syringePos = new Vector3(basePos.x, basePos.y, Mathf.Clamp(basePos.z - 0.075f, minZ, maxZ));
+            ItemPickup.CreateWorldDropItem(ItemPickup.ItemType.PoisonThorn, thornPos);
+            ItemPickup.CreateWorldDropItem(ItemPickup.ItemType.LongBone, bonePos);
+            SpawnDroppedSyringeAt(syringePos);
+            ItemPickup.ShowToast("🦏 Bọ Tê Giác Hắc Ám đã bị tiêu diệt! Rơi ra [Gai Độc], [Xương Dài] & [Ống Máu]!");
+        }
+        else
+        {
+            Vector3 silkPos = new Vector3(Mathf.Clamp(basePos.x - 0.075f, minX, maxX), basePos.y, basePos.z);
+            Vector3 thornPos = new Vector3(Mathf.Clamp(basePos.x + 0.075f, minX, maxX), basePos.y, basePos.z);
+            Vector3 syringePos = new Vector3(basePos.x, basePos.y, Mathf.Clamp(basePos.z - 0.075f, minZ, maxZ));
+
+            ItemPickup.CreateWorldDropItem(ItemPickup.ItemType.SpiderSilk, silkPos);
+            ItemPickup.CreateWorldDropItem(ItemPickup.ItemType.PoisonThorn, thornPos);
+            SpawnDroppedSyringeAt(syringePos);
+
+            string msg = species == EnemySpecies.BlightDrone
+                ? "🕷️ Nhện Quỷ Ống Gió đã bị tiêu diệt! Rơi ra [Mạng Nhện], [Gai Độc] & [Ống Máu]!"
+                : "🕸️ Bọ Cánh Cứng đã bị tiêu diệt! Rơi ra [Mạng Nhện], [Gai Độc] & [Ống Máu]!";
+            ItemPickup.ShowToast(msg);
+        }
+    }
+
+    public void SpawnDroppedSyringeAt(Vector3 dropPos)
+    {
+        Quaternion dropRot = Quaternion.Euler(45f, 0f, 0f);
+        GameObject template = dropItemPrefab != null ? dropItemPrefab : cachedSyringeTemplate;
+        if (template == null)
+        {
+            template = Resources.Load<GameObject>("HealthSyringe");
+#if UNITY_EDITOR
+            if (template == null)
             {
-                return false;
+                template = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/HealthSyringe.prefab");
+            }
+#endif
+            cachedSyringeTemplate = template;
+        }
+
+        float worldMul = PlayerController.Instance != null ? Mathf.Max(1f, PlayerController.Instance.worldScaleMultiplier * 0.82f) : 1f;
+        GameObject dropped = null;
+        if (template != null)
+        {
+            dropped = Instantiate(template, dropPos, dropRot);
+            dropped.SetActive(true);
+            dropped.transform.localScale = new Vector3(0.035f, 0.035f, 0.035f) * worldMul;
+            ItemModelFactory.ToneDownObjectMaterials(dropped, 0.54f, 0.24f, 0.10f);
+            Renderer[] renderers = dropped.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                renderers[i].enabled = true;
+            }
+        }
+        else
+        {
+            dropped = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            dropped.transform.position = dropPos;
+            dropped.transform.rotation = dropRot;
+            dropped.transform.localScale = new Vector3(0.022f, 0.035f, 0.022f) * worldMul;
+            Renderer r = dropped.GetComponent<Renderer>();
+            if (r != null) r.material.color = new Color(0.1f, 0.9f, 0.35f, 1f);
+        }
+
+        dropped.name = "HealthSyringe_Dropped";
+
+        SphereCollider sc = dropped.GetComponent<SphereCollider>();
+        if (sc == null) sc = dropped.AddComponent<SphereCollider>();
+        sc.isTrigger = true;
+        sc.radius = 1.5f;
+
+        ItemPickup pickup = dropped.GetComponent<ItemPickup>();
+        if (pickup == null) pickup = dropped.AddComponent<ItemPickup>();
+        pickup.itemType = ItemPickup.ItemType.Health;
+        pickup.healAmount = 30f;
+        pickup.preserveCustomScale = true;
+        pickup.pickupRange = 0.28f * worldMul;
+        pickup.verticalPickupRange = 0.35f * worldMul;
+        pickup.enableFloating = true;
+        pickup.floatAmplitude = 0.008f;
+        pickup.rotationSpeed = 65f;
+        pickup.requireConfirmation = true;
+        if (Time.timeSinceLevelLoad > 0.5f) GameAudioManager.PlayLootDrop();
+    }
+
+    public void PlayAnim(string stateName, float crossFade = 0.1f)
+    {
+        if (animator == null) return;
+        if (currentPlayedAnim == stateName && (stateName == "walk" || stateName == "idle1" || stateName == "run")) return;
+        currentPlayedAnim = stateName;
+        animator.CrossFade(stateName, crossFade);
+    }
+
+    public virtual void ApplyServerConfig()
+    {
+        if (InventoryManager.ServerEnemyCache == null) return;
+
+        string targetKey;
+        string fallbackSub;
+        if (this is ProjectShrink.Room4.SpiderBossAI)
+        {
+            targetKey = "spiderboss";
+            fallbackSub = "spider";
+        }
+        else
+        {
+            switch (species)
+            {
+                case EnemySpecies.Ant:
+                    targetKey = "ant";
+                    fallbackSub = "ant";
+                    break;
+                case EnemySpecies.MutantBlueAnt:
+                    targetKey = "mutantblueant";
+                    fallbackSub = "blueant";
+                    break;
+                case EnemySpecies.RhinoBeetle:
+                    targetKey = "rhinobeetle";
+                    fallbackSub = "rhino";
+                    break;
+                case EnemySpecies.BlightDrone:
+                    targetKey = "blightdrone";
+                    fallbackSub = "blight";
+                    break;
+                case EnemySpecies.FinalBoss:
+                    targetKey = "boss_final";
+                    fallbackSub = "finalboss";
+                    break;
+                default:
+                    targetKey = "beetle";
+                    fallbackSub = "beetle";
+                    break;
             }
         }
 
-        return true;
-    }
-
-    private void HandleSoundHeard(Vector3 soundPos, SoundEmitter.SoundType soundType, float loudness)
-    {
-        if (currentState == EnemyState.Dead || currentState == EnemyState.Chase || currentState == EnemyState.Attack)
-            return;
-
-        float dist = Vector3.Distance(transform.position, soundPos);
-        // Bước chân nhẹ không kích động nếu quái đang ở xa lãnh thổ
-        float multiplier = (soundType == SoundEmitter.SoundType.CombatAction) ? 1.0f : (soundType == SoundEmitter.SoundType.Footstep ? 0.60f : 0.8f);
-        float effectiveRadius = hearingRadius * loudness * multiplier;
-
-        if (dist <= effectiveRadius)
+        InventoryManager.ServerEnemyInfo matched = null;
+        foreach (var kvp in InventoryManager.ServerEnemyCache)
         {
-            Debug.Log($"👂 [{enemyName}] Nghe thấy âm thanh {soundType} tại khoảng cách {dist:F2}m! Chuyển sang Cảnh giác điều tra.");
-            soundInvestigationTarget = soundPos;
-            ChangeState(EnemyState.Alert);
-        }
-    }
-
-    public void InvestigateSound(Vector3 soundPos)
-    {
-        if (currentState == EnemyState.Dead) return;
-        soundInvestigationTarget = soundPos;
-        ChangeState(EnemyState.Alert);
-    }
-    #endregion
-
-    void FixMissingMaterials()
-    {
-        Renderer[] renderers = GetComponentsInChildren<Renderer>(true);
-        Material validMat = null;
-        foreach (Renderer r in renderers)
-        {
-            if (r.sharedMaterial != null && r.sharedMaterial.shader != null && !r.sharedMaterial.shader.name.Contains("Error"))
+            var cfg = kvp.Value;
+            if (cfg == null || string.IsNullOrEmpty(cfg.enemyId)) continue;
+            string low = cfg.enemyId.ToLowerInvariant().Trim();
+            if (low == targetKey)
             {
-                validMat = r.sharedMaterial;
+                matched = cfg;
                 break;
             }
+            if (matched == null && low.Contains(fallbackSub))
+            {
+                // Tránh nhầm Ant với MutantBlueAnt hoặc Beetle với RhinoBeetle
+                if ((targetKey == "ant" && low.Contains("blue")) ||
+                    (targetKey == "beetle" && low.Contains("rhino")))
+                {
+                    continue;
+                }
+                matched = cfg;
+            }
         }
 
-        if (validMat != null)
+        if (matched != null)
         {
-            foreach (Renderer r in renderers)
+            if (matched.hp > 0f)
             {
-                if (r.sharedMaterial == null || r.sharedMaterial.shader == null || r.sharedMaterial.shader.name.Contains("Error"))
+                float oldMax = maxHealth;
+                maxHealth = matched.hp;
+                if (!hasTakenDamage || currentHealth >= oldMax - 0.5f)
                 {
-                    r.sharedMaterial = validMat;
+                    currentHealth = maxHealth;
+                }
+                else
+                {
+                    currentHealth = Mathf.Clamp(currentHealth, 0f, maxHealth);
                 }
             }
-        }
-    }
-
-    void OnDrawGizmos()
-    {
-        // 1. Vẽ vòng tròn Vùng Lãnh Thổ Tuần Tra (Màu xanh lá sáng)
-        Vector3 center = (territoryCenter.sqrMagnitude > 0.001f) ? territoryCenter : transform.position;
-
-        if (useTerritoryPatrol)
-        {
-            Gizmos.color = new Color(0.15f, 0.85f, 0.35f, 0.45f);
-            Gizmos.DrawWireSphere(center, territoryRadius);
-        }
-
-        // 2. Vẽ Lộ trình tuần tra các Waypoints (Màu xanh Cyan)
-        Gizmos.color = Color.cyan;
-        if (waypoints != null && waypoints.Length > 0)
-        {
-            for (int i = 0; i < waypoints.Length; i++)
+            if (matched.damage > 0f) attackDamage = matched.damage;
+            if (matched.speed > 0f)
             {
-                if (waypoints[i] != null)
-                {
-                    Gizmos.DrawSphere(waypoints[i].position, 0.025f);
-                    int next = (i + 1) % waypoints.Length;
-                    if (waypoints[next] != null)
-                        Gizmos.DrawLine(waypoints[i].position, waypoints[next].position);
-                }
+                moveSpeed = matched.speed;
+                patrolSpeed = matched.speed * 0.65f;
             }
+            if (matched.attackRange > 0f) attackRange = matched.attackRange;
+            if (matched.detectionRange > 0f) detectionRange = matched.detectionRange;
         }
-        else if (useTerritoryPatrol && territoryWaypoints != null && territoryWaypoints[0].sqrMagnitude > 0.001f)
-        {
-            for (int i = 0; i < territoryWaypoints.Length; i++)
-            {
-                Gizmos.DrawSphere(territoryWaypoints[i], 0.025f);
-                int next = (i + 1) % territoryWaypoints.Length;
-                Gizmos.DrawLine(territoryWaypoints[i], territoryWaypoints[next]);
-            }
-        }
-    }
-
-    void OnDrawGizmosSelected()
-    {
-        // 1. Bán kính thính giác (Màu tím)
-        Gizmos.color = new Color(0.7f, 0.2f, 0.9f, 0.35f);
-        Gizmos.DrawWireSphere(transform.position, hearingRadius);
-
-        // 2. Nón tầm nhìn FOV (Màu vàng khi bình thường, Màu đỏ khi thấy Player)
-        bool playerInSight = (targetPlayer != null && CanSeeTarget(targetPlayer));
-        Gizmos.color = playerInSight ? Color.red : Color.yellow;
-        Gizmos.DrawWireSphere(transform.position, viewRadius);
-
-        Vector3 forward = transform.forward;
-        Vector3 leftBoundary = Quaternion.Euler(0, -viewAngle * 0.5f, 0) * forward;
-        Vector3 rightBoundary = Quaternion.Euler(0, viewAngle * 0.5f, 0) * forward;
-
-        Gizmos.DrawLine(transform.position, transform.position + leftBoundary * viewRadius);
-        Gizmos.DrawLine(transform.position, transform.position + rightBoundary * viewRadius);
-
-        // 3. Tầm tấn công cắn cận chiến (Màu đỏ tươi)
-        Gizmos.color = Color.red;
-        Gizmos.DrawWireSphere(transform.position, attackRange);
     }
 }

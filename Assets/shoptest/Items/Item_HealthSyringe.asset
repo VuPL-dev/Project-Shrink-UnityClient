@@ -1,0 +1,25 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 929caa166f2374f44839407741b104c6, type: 3}
+  m_Name: Item_HealthSyringe
+  m_EditorClassIdentifier: Assembly-CSharp::ProjectShrink.Shop.ShopItemData
+  itemId: health_syringe
+  displayName: "\u1ED0ng Ti\xEAm Sinh L\u1EF1c"
+  description: "H\u1ED3i ph\u1EE5c ngay +30 HP cho nh\xE2n v\u1EADt (Ph\xEDm t\u1EAFt nhanh: H)."
+  category: 0
+  icon: {fileID: 6018142621175961826, guid: e41e9bb1b7cea594a9c272299e7f9aae, type: 3}
+  buyPrice: 25
+  sellPrice: 10
+  bundleQuantity: 1
+  maxStock: -1
+  healAmount: 30
+  inventoryItemType: Consumable
