@@ -1,0 +1,25 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 929caa166f2374f44839407741b104c6, type: 3}
+  m_Name: Item_WoodBundle
+  m_EditorClassIdentifier: Assembly-CSharp::ProjectShrink.Shop.ShopItemData
+  itemId: wood
+  displayName: "G\xF3i Kh\xFAc G\u1ED7"
+  description: "Nh\u1EADn 3 Kh\xFAc G\u1ED7 \u0111\u1EC3 ch\u1EBF t\u1EA1o Balo 24 \xD4 v\xE0 d\u1EE5ng c\u1EE5 sinh t\u1ED3n."
+  category: 2
+  icon: {fileID: 0}
+  buyPrice: 18
+  sellPrice: 5
+  bundleQuantity: 3
+  maxStock: -1
+  healAmount: 0
+  inventoryItemType: Material

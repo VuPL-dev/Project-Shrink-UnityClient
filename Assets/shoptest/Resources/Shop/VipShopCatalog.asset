@@ -1,0 +1,26 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: afcc8194a720db649ade74ff91bb1804, type: 3}
+  m_Name: VipShopCatalog
+  m_EditorClassIdentifier: Assembly-CSharp::ProjectShrink.Shop.ShopCatalog
+  shopTitle: "C\u1EECA H\xC0NG VIP HO\xC0NG KIM"
+  greetingMessage: "Ch\xE0o kh\xE1ch VIP! S\u1EED d\u1EE5ng \u0110\u1ED3ng V\xE0ng (t\u1EEB N\u1EA1p Ti\u1EC1n) \u0111\u1EC3 mua g\xF3i trang b\u1ECB cao c\u1EA5p."
+  currencyType: 1
+  allowSelling: 0
+  items:
+  - {fileID: 11400000, guid: 997e8d5d73c235a4e8ae5b376b1fc3ab, type: 2}
+  - {fileID: 11400000, guid: 83a7f1eaec39c2845ac163680e2d87df, type: 2}
+  - {fileID: 11400000, guid: f208a6eb965e6de47b64f5dc6f500cb2, type: 2}
+  - {fileID: 11400000, guid: 8cf9121c44631f74ab890795d03b28b5, type: 2}
+  - {fileID: 11400000, guid: 6d2948ab4367ccf48abad2d2fd1b25a1, type: 2}
+  - {fileID: 11400000, guid: 69de81d3d931a5d41a9094008ec44355, type: 2}
+  - {fileID: 11400000, guid: 39f6fd7be8baf2b4cbeabb2a38600bc1, type: 2}

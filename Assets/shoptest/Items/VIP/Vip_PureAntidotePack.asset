@@ -1,0 +1,25 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 929caa166f2374f44839407741b104c6, type: 3}
+  m_Name: Vip_PureAntidotePack
+  m_EditorClassIdentifier: Assembly-CSharp::ProjectShrink.Shop.ShopItemData
+  itemId: antidote_serum
+  displayName: "G\xF3i VIP Huy\u1EBFt Thanh Gi\u1EA3i \u0110\u1ED9c"
+  description: "Nh\u1EADn ngay 5 Huy\u1EBFt Thanh Gi\u1EA3i \u0110\u1ED9c (-25% \u0110\u1ED9c m\u1ED7i \u1ED1ng, Ph\xEDm nhanh: V) \u2014 an to\xE0n v\u01B0\u1EE3t m\u1ECDi ph\xF2ng \u0111\u1ED9c."
+  category: 0
+  icon: {fileID: 0}
+  buyPrice: 40
+  sellPrice: 0
+  bundleQuantity: 5
+  maxStock: -1
+  healAmount: 0
+  inventoryItemType: Consumable

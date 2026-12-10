@@ -1,0 +1,25 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 929caa166f2374f44839407741b104c6, type: 3}
+  m_Name: Vip_MegaSyringePack
+  m_EditorClassIdentifier: Assembly-CSharp::ProjectShrink.Shop.ShopItemData
+  itemId: health_syringe
+  displayName: "G\xF3i VIP \u1ED0ng Ti\xEAm Sinh L\u1EF1c"
+  description: "Nh\u1EADn ngay 5 \u1ED0ng Ti\xEAm Sinh L\u1EF1c (+30 HP m\u1ED7i \u1ED1ng, Ph\xEDm nhanh: H) \u2014 d\u1EF1 tr\u1EEF tho\u1EA3i m\xE1i \u0111\xE1nh Boss."
+  category: 0
+  icon: {fileID: 0}
+  buyPrice: 30
+  sellPrice: 0
+  bundleQuantity: 5
+  maxStock: -1
+  healAmount: 30
+  inventoryItemType: Consumable
