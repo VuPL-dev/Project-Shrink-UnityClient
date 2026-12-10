@@ -28,6 +28,7 @@ public class Map3QuestManager : MonoBehaviour
         public int currentCount;
         public int targetCount;
         public bool isCompleted;
+        public bool forcedByWeb;
     }
 
     [Header("Thông Tin Map 3 & Quest Chính")]
@@ -96,7 +97,7 @@ public class Map3QuestManager : MonoBehaviour
 
     private void Start()
     {
-        ShowBanner("🎯 BẮT ĐẦU MAP 3: Sống sót qua đợt phục kích & tìm 3 mảnh mật mã (7492)!", 5.5f);
+        ShowBanner("🎯 BẮT ĐẦU MAP 3: Sống sót qua đợt phục kích & tìm 3 mảnh mật mã (7492)!", 3.0f);
         ApplyWebQuestOverrides();
         StartCoroutine(FetchQuestConfigFromBackend());
     }
@@ -104,6 +105,8 @@ public class Map3QuestManager : MonoBehaviour
     private void ApplyWebQuestOverrides()
     {
         bool wholeMapForced = ProjectShrink.Quests.WebQuestSyncManager.IsQuestForceCompleted("QUEST_MAIN_MAP3");
+        bool canShowLiveToast = Time.timeSinceLevelLoad > 0.6f;
+
         for (int i = 0; i < missions.Count; i++)
         {
             MissionProgress m = missions[i];
@@ -113,17 +116,81 @@ public class Map3QuestManager : MonoBehaviour
                 if (!string.IsNullOrEmpty(t)) m.title = t;
                 if (c > 0) m.targetCount = c;
             }
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted(m.missionKey))
+
+            bool isForced = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted(m.missionKey);
+            if (isForced)
             {
+                bool newlyCompleted = !m.isCompleted;
+                m.forcedByWeb = true;
                 m.currentCount = m.targetCount;
                 m.isCompleted = true;
+
+                if (m.missionKey == "MS_ROOM3_SURVIVE_AMBUSH")
+                {
+                    for (int e = 0; e < trackedAmbushEnemies.Count; e++)
+                    {
+                        if (trackedAmbushEnemies[e] != null) trackedAmbushEnemies[e].gameObject.SetActive(false);
+                    }
+                }
+                else if (m.missionKey == "MS_ROOM3_CRAFT_GEAR")
+                {
+                    hasCraftedLadderInMap3 = true;
+                    erectedLadderCount = Mathf.Max(1, erectedLadderCount);
+                    if (InventoryManager.Instance != null && !InventoryManager.Instance.HasItem("ladder", 1))
+                    {
+                        InventoryManager.Instance.AddItemById("ladder", 1);
+                    }
+                }
+                else if (m.missionKey == "MS_ROOM3_FIND_CLUES")
+                {
+                    collectedClueIndices.Add(1);
+                    collectedClueIndices.Add(2);
+                    collectedClueIndices.Add(3);
+                }
+                else if (m.missionKey == "MS_ROOM3_UNLOCK_DOOR")
+                {
+                    if (CodeLockUI.ActiveKeypad != null && !CodeLockUI.ActiveKeypad.isUnlocked)
+                    {
+                        CodeLockUI.ActiveKeypad.UnlockSuccess();
+                    }
+                }
+
+                if (newlyCompleted && canShowLiveToast)
+                {
+                    GameAudioManager.PlayMissionComplete();
+                    ItemPickup.ShowToast($"✅ Hoàn thành nhiệm vụ: {m.title}!");
+                    ShowBanner($"✅ Hoàn thành nhiệm vụ: {m.title}!", 3.0f);
+                }
             }
+            else if (m.forcedByWeb)
+            {
+                m.forcedByWeb = false;
+                m.isCompleted = false;
+                m.currentCount = 0;
+                isQuestCompleted = false;
+                showVictoryBanner = false;
+            }
+
             if (m.currentCount >= m.targetCount) m.isCompleted = true;
         }
-        if (wholeMapForced && !isQuestCompleted)
+
+        bool allDone = missions.Count > 0;
+        for (int i = 0; i < missions.Count; i++)
+        {
+            if (!missions[i].isCompleted) { allDone = false; break; }
+        }
+
+        if ((wholeMapForced || allDone) && !isQuestCompleted)
         {
             isQuestCompleted = true;
-            showVictoryBanner = true;
+            if (CodeLockUI.ActiveKeypad != null && !CodeLockUI.ActiveKeypad.isUnlocked)
+            {
+                CodeLockUI.ActiveKeypad.UnlockSuccess();
+            }
+            if (canShowLiveToast)
+            {
+                showVictoryBanner = true;
+            }
         }
     }
 
@@ -346,7 +413,8 @@ public class Map3QuestManager : MonoBehaviour
         m.currentCount = m.targetCount;
         m.isCompleted = true;
         GameAudioManager.PlayMissionComplete();
-        ShowBanner(bannerMsg, 4.5f);
+        ItemPickup.ShowToast(bannerMsg);
+        ShowBanner(bannerMsg, 3.0f);
 
         Debug.Log($"[Map3QuestManager] Hoàn thành Mission #{index + 1}: {m.missionKey} - {m.title}");
 
@@ -375,16 +443,16 @@ public class Map3QuestManager : MonoBehaviour
                 isQuestCompleted = true;
                 showVictoryBanner = true;
                 GameAudioManager.PlayMapVictory();
-                ShowBanner("🏆 HOÀN THÀNH NHIỆM VỤ MAP 3! CỬA SANG MAP 4 (KHU SINH HỌC) ĐÃ MỞ!", 8.0f);
+                ShowBanner("🏆 HOÀN THÀNH NHIỆM VỤ MAP 3! CỬA SANG MAP 4 (KHU SINH HỌC) ĐÃ MỞ!", 3.0f);
                 StartCoroutine(SyncQuestCompletionToBackend());
             }
         }
     }
 
-    public void ShowBanner(string text, float duration = 4.0f)
+    public void ShowBanner(string text, float duration = 3.0f)
     {
         notificationBannerText = text;
-        notificationBannerTimer = duration;
+        notificationBannerTimer = Mathf.Min(duration, 3.0f);
     }
 
     private IEnumerator FetchQuestConfigFromBackend()
@@ -576,81 +644,86 @@ public class Map3QuestManager : MonoBehaviour
 
         if (!modalOpen)
         {
-            // 1. Bảng theo dõi nhiệm vụ thống nhất góc phải trên (y = 10, phím [O] ẩn/hiện)
-            float trackerY = 10f;
-            if (showQuestTracker)
+            int doneCount = 0;
+            for (int i = 0; i < missions.Count; i++)
             {
-                float boxW = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
-                float boxH = 192f;
-                float boxX = vW - boxW - 12f;
-
-                ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(boxX, trackerY, boxW, boxH), ProjectShrink.UI.GameHudTheme.AccentCyan, 0.88f);
-
-                int doneCount = 0;
-                for (int i = 0; i < missions.Count; i++)
-                {
-                    if (missions[i].isCompleted) doneCount++;
-                }
-
-                GUI.Label(new Rect(boxX + 10f, trackerY + 5f, boxW - 50f, 18f),
-                    $"NHIỆM VỤ MAP 3 ({doneCount}/{missions.Count})", ProjectShrink.UI.GameHudTheme.HeaderStyle);
-
-                if (GUI.Button(new Rect(boxX + boxW - 34f, trackerY + 5f, 28f, 16f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
-                {
-                    showQuestTracker = false;
-                }
-
-                ProjectShrink.UI.GameHudTheme.DrawProgressBar(
-                    new Rect(boxX + 10f, trackerY + 25f, boxW - 18f, 4f),
-                    missions.Count > 0 ? (float)doneCount / missions.Count : 0f,
-                    ProjectShrink.UI.GameHudTheme.AccentEmerald);
-
-                int firstIncomplete = -1;
-                for (int i = 0; i < missions.Count; i++)
-                {
-                    if (!missions[i].isCompleted)
-                    {
-                        firstIncomplete = i;
-                        break;
-                    }
-                }
-
-                float curY = trackerY + 34f;
-                for (int i = 0; i < missions.Count; i++)
-                {
-                    MissionProgress m = missions[i];
-                    bool isCurrent = (i == firstIncomplete);
-
-                    if (isCurrent)
-                    {
-                        ProjectShrink.UI.GameHudTheme.DrawActiveRowHighlight(new Rect(boxX + 6f, curY, boxW - 12f, 24f));
-                    }
-
-                    string icon = m.isCompleted ? "✔" : (isCurrent ? "▶" : "•");
-                    GUIStyle st = m.isCompleted
-                        ? ProjectShrink.UI.GameHudTheme.TaskDoneStyle
-                        : (isCurrent ? ProjectShrink.UI.GameHudTheme.TaskActiveStyle : ProjectShrink.UI.GameHudTheme.TaskLockedStyle);
-
-                    string line = $"{icon} {m.title} ({m.currentCount}/{m.targetCount})";
-                    GUI.Label(new Rect(boxX + 10f, curY, boxW - 16f, 24f), line, st);
-                    curY += 26f;
-                }
-
-                Rect codeBarRect = new Rect(boxX + 10f, trackerY + boxH - 28f, boxW - 18f, 21f);
-                GUI.color = new Color(0.08f, 0.18f, 0.28f, 0.95f);
-                GUI.DrawTexture(codeBarRect, Texture2D.whiteTexture);
-                GUI.color = Color.white;
-
-                GUI.Label(codeBarRect,
-                    $"🔑 Mã: [ {GetAssembledCodeDisplay()} ]  •  [Q] Leo thang", codeBarStyle);
+                if (missions[i].isCompleted) doneCount++;
             }
-            else
+            int incompleteCount = missions.Count - doneCount;
+
+            // 1. Bảng theo dõi nhiệm vụ thống nhất góc phải trên: tự ẩn từng nhiệm vụ đã hoàn thành và tự ẩn toàn bộ khi xong hết
+            float trackerY = 10f;
+            if (incompleteCount > 0 && !isQuestCompleted)
             {
-                Rect pill = new Rect(vW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, trackerY, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
-                ProjectShrink.UI.GameHudTheme.DrawCard(pill, ProjectShrink.UI.GameHudTheme.AccentCyan, 0.86f);
-                if (GUI.Button(pill, "📋 Nhiệm Vụ Map 3 [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                if (showQuestTracker)
                 {
-                    showQuestTracker = true;
+                    float boxW = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
+                    float boxH = 38f + incompleteCount * 26f + 34f;
+                    float boxX = vW - boxW - 12f;
+
+                    ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(boxX, trackerY, boxW, boxH), ProjectShrink.UI.GameHudTheme.AccentCyan, 0.88f);
+
+                    GUI.Label(new Rect(boxX + 10f, trackerY + 5f, boxW - 50f, 18f),
+                        $"NHIỆM VỤ MAP 3 ({doneCount}/{missions.Count})", ProjectShrink.UI.GameHudTheme.HeaderStyle);
+
+                    if (GUI.Button(new Rect(boxX + boxW - 34f, trackerY + 5f, 28f, 16f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    {
+                        showQuestTracker = false;
+                    }
+
+                    ProjectShrink.UI.GameHudTheme.DrawProgressBar(
+                        new Rect(boxX + 10f, trackerY + 25f, boxW - 18f, 4f),
+                        missions.Count > 0 ? (float)doneCount / missions.Count : 0f,
+                        ProjectShrink.UI.GameHudTheme.AccentEmerald);
+
+                    int firstIncomplete = -1;
+                    for (int i = 0; i < missions.Count; i++)
+                    {
+                        if (!missions[i].isCompleted)
+                        {
+                            firstIncomplete = i;
+                            break;
+                        }
+                    }
+
+                    float curY = trackerY + 34f;
+                    for (int i = 0; i < missions.Count; i++)
+                    {
+                        MissionProgress m = missions[i];
+                        if (m.isCompleted) continue; // Tự động ẩn nhiệm vụ đã hoàn thành
+
+                        bool isCurrent = (i == firstIncomplete);
+                        if (isCurrent)
+                        {
+                            ProjectShrink.UI.GameHudTheme.DrawActiveRowHighlight(new Rect(boxX + 6f, curY, boxW - 12f, 24f));
+                        }
+
+                        string icon = isCurrent ? "▶" : "•";
+                        GUIStyle st = isCurrent
+                            ? ProjectShrink.UI.GameHudTheme.TaskActiveStyle
+                            : ProjectShrink.UI.GameHudTheme.TaskLockedStyle;
+
+                        string line = $"{icon} {m.title} ({m.currentCount}/{m.targetCount})";
+                        GUI.Label(new Rect(boxX + 10f, curY, boxW - 16f, 24f), line, st);
+                        curY += 26f;
+                    }
+
+                    Rect codeBarRect = new Rect(boxX + 10f, trackerY + boxH - 28f, boxW - 18f, 21f);
+                    GUI.color = new Color(0.08f, 0.18f, 0.28f, 0.95f);
+                    GUI.DrawTexture(codeBarRect, Texture2D.whiteTexture);
+                    GUI.color = Color.white;
+
+                    GUI.Label(codeBarRect,
+                        $"🔑 Mã: [ {GetAssembledCodeDisplay()} ]  •  [Q] Leo thang", codeBarStyle);
+                }
+                else
+                {
+                    Rect pill = new Rect(vW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, trackerY, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
+                    ProjectShrink.UI.GameHudTheme.DrawCard(pill, ProjectShrink.UI.GameHudTheme.AccentCyan, 0.86f);
+                    if (GUI.Button(pill, $"📋 Nhiệm Vụ Map 3 ({incompleteCount}) [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    {
+                        showQuestTracker = true;
+                    }
                 }
             }
 

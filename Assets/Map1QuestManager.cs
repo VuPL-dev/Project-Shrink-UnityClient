@@ -29,6 +29,7 @@ public class Map1QuestManager : MonoBehaviour
         public int currentCount;
         public int targetCount;
         public bool isCompleted;
+        public bool forcedByWeb;
 
         public MissionState(string key, string titleText, int target)
         {
@@ -37,6 +38,7 @@ public class Map1QuestManager : MonoBehaviour
             currentCount = 0;
             targetCount = target;
             isCompleted = false;
+            forcedByWeb = false;
         }
     }
 
@@ -236,14 +238,23 @@ public class Map1QuestManager : MonoBehaviour
             }
         }
 
-        // RIÊNG QUÁI BOSS (Boss Bọ Cánh Cứng Map 1): giữ nguyên ràng buộc phải hoàn thành xong Nhiệm vụ 1->4 (chế tạo Búa Đá) mới xuất hiện ở Nhiệm vụ 5!
+        // RIÊNG QUÁI BOSS (Boss Bọ Cánh Cứng Map 1): giữ nguyên ràng buộc phải hoàn thành xong Nhiệm vụ 1->4 (dù người chơi tự làm hay Admin tích hoàn thành) mới xuất hiện ở Nhiệm vụ 5!
         int targetBeetleCount = ProjectShrink.Enemies.MapEnemySpawnDirector.GetConfiguredCount(1, "Beetle", 1);
         if (map1BossBeetle != null)
         {
-            bool unlockBossNow = !questFullyCompleted && !bossKilled && activeMissionIndex >= 4 && targetBeetleCount > 0;
+            bool unlockBossNow = !questFullyCompleted && !bossKilled && AreBossPrerequisitesDone() && !missions[4].isCompleted && targetBeetleCount > 0;
             bossSpawnedForMission = unlockBossNow;
             map1BossBeetle.gameObject.SetActive(unlockBossNow);
         }
+    }
+
+    private bool AreBossPrerequisitesDone()
+    {
+        return missions.Count >= 5
+            && missions[0].isCompleted
+            && missions[1].isCompleted
+            && missions[2].isCompleted
+            && missions[3].isCompleted;
     }
 
     private void ConfigureBossBeetleStats(EnemyAI boss)
@@ -262,8 +273,8 @@ public class Map1QuestManager : MonoBehaviour
     {
         if (questFullyCompleted) return;
 
-        // Nhiệm vụ 3 (index 2): Đảm bảo Quái Kiến hiển thị nếu trước đó chưa bật
-        if (!antsSpawnedForMission && activeMissionIndex == 2)
+        // Nhiệm vụ 3 (index 2): Đảm bảo Quái Kiến hiển thị nếu chưa hoàn thành nhiệm vụ diệt kiến
+        if (!antsSpawnedForMission && missions.Count > 2 && !missions[2].isCompleted)
         {
             int targetAntCount = ProjectShrink.Enemies.MapEnemySpawnDirector.GetConfiguredCount(1, "Ant", 2);
             antsSpawnedForMission = true;
@@ -279,15 +290,18 @@ public class Map1QuestManager : MonoBehaviour
                 ant.currentHealth = ant.maxHealth;
                 ant.gameObject.SetActive(true);
             }
-            if (showSpawnToast)
+            if (showSpawnToast && activeMissionIndex == 2)
             {
                 ItemPickup.ShowToast("🐜 2 Quái Kiến đã xuất hiện! Hãy tiêu diệt chúng để lấy nguyên liệu Búa Đá!");
             }
         }
 
-        // Nhiệm vụ 5 (index 4): Ràng buộc xong Nhiệm vụ 1..4 (chế tạo Búa Đá) mới cho Boss Bọ Cánh Cứng xuất hiện
+        // Nhiệm vụ 5 (index 4): Ràng buộc xong Nhiệm vụ 1..4 (người chơi tự làm hoặc Admin tích hoàn thành) mới cho Boss Bọ Cánh Cứng xuất hiện
         int configuredBossCount = ProjectShrink.Enemies.MapEnemySpawnDirector.GetConfiguredCount(1, "Beetle", 1);
-        if (!bossSpawnedForMission && !bossKilled && activeMissionIndex == 4 && configuredBossCount > 0)
+        bool prereqDone = AreBossPrerequisitesDone();
+        bool bossShouldBeActive = prereqDone && !bossKilled && missions.Count > 4 && !missions[4].isCompleted && configuredBossCount > 0;
+
+        if (bossShouldBeActive && !bossSpawnedForMission)
         {
             bossSpawnedForMission = true;
             if (map1BossBeetle != null)
@@ -300,6 +314,14 @@ public class Map1QuestManager : MonoBehaviour
             if (showSpawnToast)
             {
                 ItemPickup.ShowToast("👑 BOSS BỌ CÁNH CỨNG đã xuất hiện! Hãy trang bị Búa Đá và tiêu diệt nó!");
+            }
+        }
+        else if (!bossShouldBeActive && map1BossBeetle != null && map1BossBeetle.gameObject.activeSelf)
+        {
+            map1BossBeetle.gameObject.SetActive(false);
+            if (!prereqDone && !bossKilled)
+            {
+                bossSpawnedForMission = false;
             }
         }
     }
@@ -321,6 +343,8 @@ public class Map1QuestManager : MonoBehaviour
     private void ApplyWebQuestOverrides()
     {
         bool wholeMapForced = ProjectShrink.Quests.WebQuestSyncManager.IsQuestForceCompleted("QUEST_MAIN_MAP1");
+        bool canShowLiveToast = Time.timeSinceLevelLoad > 0.6f;
+
         for (int i = 0; i < missions.Count; i++)
         {
             MissionState m = missions[i];
@@ -330,33 +354,96 @@ public class Map1QuestManager : MonoBehaviour
                 if (!string.IsNullOrEmpty(t)) m.title = t;
                 if (c > 0) m.targetCount = c;
             }
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted(m.missionKey))
+
+            bool isForced = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted(m.missionKey);
+            if (isForced)
             {
+                bool newlyCompleted = !m.isCompleted;
+                m.forcedByWeb = true;
                 m.currentCount = m.targetCount;
                 m.isCompleted = true;
-                if (m.missionKey == "MS_ROOM1_EXPLORE") { tutorialStep = TOTAL_TUTORIAL_STEPS; ActiveTutorialStepLock = -1; }
-                else if (m.missionKey == "MS_ROOM1_FIND_SYRINGE") hasSyringeCollected = true;
-                else if (m.missionKey == "MS_ROOM1_CLEAR_ANTS") antsKilledCount = Mathf.Max(antsKilledCount, m.targetCount);
-                else if (m.missionKey == "MS_ROOM1_GATHER_CRAFT") hasToolCrafted = true;
-                else if (m.missionKey == "MS_ROOM1_KILL_BOSS") bossKilled = true;
+
+                if (m.missionKey == "MS_ROOM1_EXPLORE")
+                {
+                    tutorialStep = TOTAL_TUTORIAL_STEPS;
+                    ActiveTutorialStepLock = -1;
+                }
+                else if (m.missionKey == "MS_ROOM1_FIND_SYRINGE")
+                {
+                    hasSyringeCollected = true;
+                }
+                else if (m.missionKey == "MS_ROOM1_CLEAR_ANTS")
+                {
+                    antsKilledCount = Mathf.Max(antsKilledCount, m.targetCount);
+                    for (int a = 0; a < map1Ants.Count; a++)
+                    {
+                        if (map1Ants[a] != null) map1Ants[a].gameObject.SetActive(false);
+                    }
+                }
+                else if (m.missionKey == "MS_ROOM1_GATHER_CRAFT")
+                {
+                    hasToolCrafted = true;
+                    if (InventoryManager.Instance != null
+                        && !InventoryManager.Instance.HasItem("stone_hammer", 1)
+                        && !InventoryManager.Instance.isHammerEquipped)
+                    {
+                        InventoryManager.Instance.AddItemById("stone_hammer", 1);
+                    }
+                }
+                else if (m.missionKey == "MS_ROOM1_KILL_BOSS")
+                {
+                    bossKilled = true;
+                    if (map1BossBeetle != null) map1BossBeetle.gameObject.SetActive(false);
+                }
+
+                if (newlyCompleted && canShowLiveToast)
+                {
+                    GameAudioManager.PlayMissionComplete();
+                    ItemPickup.ShowToast($"✅ Hoàn thành nhiệm vụ: {m.title}!");
+                }
             }
+            else if (m.forcedByWeb)
+            {
+                // Admin bỏ tích hoàn thành trên Web -> khôi phục trạng thái nhiệm vụ để test lại trực tiếp
+                m.forcedByWeb = false;
+                m.isCompleted = false;
+                m.currentCount = 0;
+                questFullyCompleted = false;
+                sessionQuestCompleted = false;
+
+                if (m.missionKey == "MS_ROOM1_EXPLORE") tutorialStep = 0;
+                else if (m.missionKey == "MS_ROOM1_FIND_SYRINGE") hasSyringeCollected = false;
+                else if (m.missionKey == "MS_ROOM1_CLEAR_ANTS") { antsKilledCount = 0; antsSpawnedForMission = false; }
+                else if (m.missionKey == "MS_ROOM1_GATHER_CRAFT") hasToolCrafted = false;
+                else if (m.missionKey == "MS_ROOM1_KILL_BOSS") { bossKilled = false; bossSpawnedForMission = false; }
+            }
+
             if (m.currentCount >= m.targetCount) m.isCompleted = true;
         }
 
+        activeMissionIndex = 0;
         while (activeMissionIndex < missions.Count && missions[activeMissionIndex].isCompleted)
         {
             activeMissionIndex++;
         }
+
         if (activeMissionIndex >= missions.Count || wholeMapForced)
         {
+            bool wasCompleted = questFullyCompleted;
             questFullyCompleted = true;
             sessionQuestCompleted = true;
             ActiveTutorialStepLock = -1;
             if (map1BossBeetle != null) map1BossBeetle.gameObject.SetActive(false);
+            if (!wasCompleted && canShowLiveToast)
+            {
+                ItemPickup.ShowToast("🏆 Hoàn thành toàn bộ nhiệm vụ Map 1! Đến Cửa Gió bấm [G] sang Map 2!");
+            }
         }
-        else if (map1BossBeetle != null)
+        else
         {
-            SyncEnemyVisibilityForCurrentMission(showSpawnToast: true);
+            questFullyCompleted = false;
+            ActiveTutorialStepLock = (activeMissionIndex == 0 && missions.Count > 0 && !missions[0].isCompleted) ? tutorialStep : -1;
+            SyncEnemyVisibilityForCurrentMission(showSpawnToast: canShowLiveToast);
         }
     }
 
@@ -477,22 +564,26 @@ public class Map1QuestManager : MonoBehaviour
 
         if (enemy.species == EnemyAI.EnemySpecies.Ant)
         {
-            antsKilledCount++;
-            if (activeMissionIndex == 2)
+            if (enemy.GetComponent<ProjectShrink.Enemies.QuestSpawnedEnemyTag>() == null)
             {
-                MissionState m = missions[2];
-                m.currentCount = Mathf.Min(m.targetCount, antsKilledCount);
-                if (m.currentCount >= m.targetCount)
+                antsKilledCount++;
+                if (activeMissionIndex == 2)
                 {
-                    CompleteActiveAndAdvance("✔ Đã hạ 2 Quái Kiến! Hãy nhặt Đá, Gậy, Dây Thừng và bấm [C] chế tạo Búa Đá.");
-                }
-                else
-                {
-                    ItemPickup.ShowToast($"⚔️ Đã hạ Quái Kiến ({m.currentCount}/{m.targetCount})! Nhớ nhặt nguyên liệu rơi ra.");
+                    MissionState m = missions[2];
+                    m.currentCount = Mathf.Min(m.targetCount, antsKilledCount);
+                    if (m.currentCount >= m.targetCount)
+                    {
+                        CompleteActiveAndAdvance("✔ Đã hạ 2 Quái Kiến! Hãy nhặt Đá, Gậy, Dây Thừng và bấm [C] chế tạo Búa Đá.");
+                    }
+                    else
+                    {
+                        ItemPickup.ShowToast($"⚔️ Đã hạ Quái Kiến ({m.currentCount}/{m.targetCount})! Nhớ nhặt nguyên liệu rơi ra.");
+                    }
                 }
             }
         }
-        else if (enemy.species == EnemyAI.EnemySpecies.Beetle)
+        else if (enemy == map1BossBeetle ||
+                 (map1BossBeetle == null && enemy.species == EnemyAI.EnemySpecies.Beetle && enemy.GetComponent<ProjectShrink.Enemies.QuestSpawnedEnemyTag>() == null))
         {
             bossKilled = true;
             if (activeMissionIndex == 4)
@@ -711,62 +802,63 @@ public class Map1QuestManager : MonoBehaviour
 
         Matrix4x4 prevMatrix = ProjectShrink.UI.GameHudTheme.BeginScaledGui(out float virtualW, out float virtualH);
 
-        // 1. Bảng Nhiệm Vụ Góc Trên Phải (ẩn tạm khi đang mở Túi đồ để không che nút đóng)
-        if (!isInvOpen)
+        // 1. Bảng Nhiệm Vụ Góc Trên Phải: tự động ẩn từng nhiệm vụ đã xong và ẩn toàn bộ bảng khi hoàn thành hết
+        int doneCount = 0;
+        for (int i = 0; i < missions.Count; i++) if (missions[i].isCompleted) doneCount++;
+        int incompleteCount = missions.Count - doneCount;
+
+        if (!isInvOpen && incompleteCount > 0 && !questFullyCompleted)
         {
             if (showTracker)
-        {
-            float w = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
-            float rowH = ProjectShrink.UI.GameHudTheme.QuestRowHeight;
-            int doneCount = 0;
-            for (int i = 0; i < missions.Count; i++) if (missions[i].isCompleted) doneCount++;
-            float h = 40f + missions.Count * rowH + 26f;
-            float x = virtualW - w - 12f;
-            float topY = 10f;
-
-            ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(x, topY, w, h), ProjectShrink.UI.GameHudTheme.AccentCyan, 0.88f);
-
-            GUI.Label(new Rect(x + 10f, topY + 6f, w - 76f, 20f), $"NHIỆM VỤ MAP 1 ({doneCount}/{missions.Count})", ProjectShrink.UI.GameHudTheme.HeaderStyle);
-            if (GUI.Button(new Rect(x + w - 64f, topY + 6f, 28f, 18f), "?", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
-                showQuickHelp = !showQuickHelp;
-            if (GUI.Button(new Rect(x + w - 34f, topY + 6f, 28f, 18f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
-                showTracker = false;
-
-            float progress01 = missions.Count > 0 ? (float)doneCount / missions.Count : 0f;
-            ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(x + 10f, topY + 29f, w - 18f, 5f), progress01, ProjectShrink.UI.GameHudTheme.AccentEmerald);
-
-            float y = topY + 38f;
-            for (int i = 0; i < missions.Count; i++)
             {
-                MissionState m = missions[i];
-                bool isCurrent = (!m.isCompleted && i == activeMissionIndex);
-                if (isCurrent)
+                float w = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
+                float rowH = ProjectShrink.UI.GameHudTheme.QuestRowHeight;
+                float h = 40f + incompleteCount * rowH + 26f;
+                float x = virtualW - w - 12f;
+                float topY = 10f;
+
+                ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(x, topY, w, h), ProjectShrink.UI.GameHudTheme.AccentCyan, 0.88f);
+
+                GUI.Label(new Rect(x + 10f, topY + 6f, w - 76f, 20f), $"NHIỆM VỤ MAP 1 ({doneCount}/{missions.Count})", ProjectShrink.UI.GameHudTheme.HeaderStyle);
+                if (GUI.Button(new Rect(x + w - 64f, topY + 6f, 28f, 18f), "?", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    showQuickHelp = !showQuickHelp;
+                if (GUI.Button(new Rect(x + w - 34f, topY + 6f, 28f, 18f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    showTracker = false;
+
+                float progress01 = missions.Count > 0 ? (float)doneCount / missions.Count : 0f;
+                ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(x + 10f, topY + 29f, w - 18f, 5f), progress01, ProjectShrink.UI.GameHudTheme.AccentEmerald);
+
+                float y = topY + 38f;
+                for (int i = 0; i < missions.Count; i++)
                 {
-                    ProjectShrink.UI.GameHudTheme.DrawActiveRowHighlight(new Rect(x + 6f, y, w - 12f, rowH));
+                    MissionState m = missions[i];
+                    if (m.isCompleted) continue; // Tự động ẩn nhiệm vụ đã hoàn thành
+
+                    bool isCurrent = (i == activeMissionIndex);
+                    if (isCurrent)
+                    {
+                        ProjectShrink.UI.GameHudTheme.DrawActiveRowHighlight(new Rect(x + 6f, y, w - 12f, rowH));
+                    }
+
+                    string prefix = isCurrent ? "▶ " : "• ";
+                    GUIStyle style = isCurrent
+                        ? ProjectShrink.UI.GameHudTheme.TaskActiveStyle
+                        : ProjectShrink.UI.GameHudTheme.TaskLockedStyle;
+
+                    string progress = m.targetCount > 1 ? $" ({m.currentCount}/{m.targetCount})" : "";
+                    GUI.Label(new Rect(x + 10f, y, w - 16f, rowH), $"{prefix}{i + 1}. {m.title}{progress}", style);
+                    y += rowH;
                 }
 
-                string prefix = m.isCompleted ? "✔ " : (isCurrent ? "▶ " : "• ");
-                GUIStyle style = m.isCompleted
-                    ? ProjectShrink.UI.GameHudTheme.TaskDoneStyle
-                    : (isCurrent ? ProjectShrink.UI.GameHudTheme.TaskActiveStyle : ProjectShrink.UI.GameHudTheme.TaskLockedStyle);
-
-                string progress = m.targetCount > 1 ? $" ({m.currentCount}/{m.targetCount})" : "";
-                GUI.Label(new Rect(x + 10f, y, w - 16f, rowH), $"{prefix}{i + 1}. {m.title}{progress}", style);
-                y += rowH;
+                GUI.Label(new Rect(x + 10f, y + 3f, w - 16f, 18f), "[O] Ẩn nhiệm vụ  •  [?] Phím tắt", ProjectShrink.UI.GameHudTheme.FooterStyle);
             }
-
-            string footer = questFullyCompleted
-                ? "✨ Xong Map 1! Đến Cửa Gió bấm [G]"
-                : "[O] Ẩn nhiệm vụ  •  [?] Phím tắt";
-            GUI.Label(new Rect(x + 10f, y + 3f, w - 16f, 18f), footer, ProjectShrink.UI.GameHudTheme.FooterStyle);
-        }
-        else
-        {
-            Rect pillRect = new Rect(virtualW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, 10f, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
-            ProjectShrink.UI.GameHudTheme.DrawCard(pillRect, ProjectShrink.UI.GameHudTheme.AccentCyan, 0.86f);
-            if (GUI.Button(pillRect, "📋 Nhiệm Vụ Map 1 [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
-                showTracker = true;
-        }
+            else
+            {
+                Rect pillRect = new Rect(virtualW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, 10f, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
+                ProjectShrink.UI.GameHudTheme.DrawCard(pillRect, ProjectShrink.UI.GameHudTheme.AccentCyan, 0.86f);
+                if (GUI.Button(pillRect, $"📋 Nhiệm Vụ Map 1 ({incompleteCount}) [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    showTracker = true;
+            }
         }
 
         // 2. Bảng Hướng Dẫn Từng Bước (hiện gọn ở trên giữa khi đang làm Nhiệm vụ 1)

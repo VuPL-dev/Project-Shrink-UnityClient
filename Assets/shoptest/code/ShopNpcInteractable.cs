@@ -428,13 +428,14 @@ namespace ProjectShrink.Shop
 
         private bool IsFemaleNpcModel()
         {
-            return name.IndexOf("female", StringComparison.OrdinalIgnoreCase) >= 0
-                || npcDisplayName.IndexOf("nữ", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (name.IndexOf("female", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (name.IndexOf("male", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return !isVipMerchant;
         }
 
         private static bool IsSrpActive()
         {
-            return GraphicsSettings.currentRenderPipeline != null;
+            return GraphicsSettings.currentRenderPipeline != null || QualitySettings.renderPipeline != null;
         }
 
         private static Shader ResolveActiveLitShader()
@@ -487,15 +488,29 @@ namespace ProjectShrink.Shop
 
         private void TryApplyDefaultColoredMaterial()
         {
-            string matPath = IsFemaleNpcModel() ? "Npc/Mat_ShopNPC_Female" : "Npc/Mat_ShopNPC_Male";
+            bool isFemale = IsFemaleNpcModel();
+            string matPath = isFemale ? "Npc/Mat_ShopNPC_Female" : "Npc/Mat_ShopNPC_Male";
             Material coloredMat = Resources.Load<Material>(matPath);
             Shader activeLit = ResolveActiveLitShader();
+
+            Texture editorFallbackAlbedo = null;
+            Texture editorFallbackNormal = null;
+#if UNITY_EDITOR
+            editorFallbackAlbedo = UnityEditor.AssetDatabase.LoadAssetAtPath<Texture2D>(
+                isFemale
+                    ? "Assets/Npc/Npc_female/npc-female/tripo_convert_2627810e-607a-40e7-b9f8-ff79dc10b658.fbm/tripo_node_a0ded0fc-5ac1-4e0d-8086-e803be88974c_BaseColor.png"
+                    : "Assets/Npc/Npc_male/npc-male/tripo_convert_3d5576ea-9a7b-4022-b9f8-6ad0c39e0e83.fbm/tripo_node_81cef473-f36f-4106-ad48-5018c0d9bf4a_BaseColor.png");
+            editorFallbackNormal = UnityEditor.AssetDatabase.LoadAssetAtPath<Texture2D>(
+                isFemale
+                    ? "Assets/Npc/Npc_female/npc-female/tripo_convert_2627810e-607a-40e7-b9f8-ff79dc10b658.fbm/tripo_node_a0ded0fc-5ac1-4e0d-8086-e803be88974c_Normal_Bake.png"
+                    : "Assets/Npc/Npc_male/npc-male/tripo_convert_3d5576ea-9a7b-4022-b9f8-6ad0c39e0e83.fbm/tripo_node_81cef473-f36f-4106-ad48-5018c0d9bf4a_Normal_Bake.png");
+#endif
 
             Renderer[] renderers = GetComponentsInChildren<Renderer>(true);
             for (int i = 0; i < renderers.Length; i++)
             {
                 Renderer r = renderers[i];
-                if (r == null) continue;
+                if (r == null || r is LineRenderer || r is ParticleSystemRenderer || r is SpriteRenderer) continue;
 
                 Material[] currentMats = r.sharedMaterials;
                 bool anyNeedsFix = currentMats == null || currentMats.Length == 0;
@@ -511,6 +526,16 @@ namespace ProjectShrink.Shop
                     }
                 }
 
+                // Luôn áp dụng Mat_ShopNPC_Female / Mat_ShopNPC_Male chuẩn nếu renderer đang gắn material mặc định trắng/xám của FBX
+                if (!anyNeedsFix && coloredMat != null)
+                {
+                    Material firstMat = currentMats[0];
+                    if (firstMat == null || ExtractFirstTexture(firstMat, "_BaseMap", "_MainTex") == null)
+                    {
+                        anyNeedsFix = true;
+                    }
+                }
+
                 if (!anyNeedsFix) continue;
 
                 Material targetMat = coloredMat;
@@ -519,17 +544,23 @@ namespace ProjectShrink.Shop
                     if (activeLit != null)
                     {
                         Texture baseTex = ExtractFirstTexture(targetMat, "_BaseMap", "_MainTex")
-                            ?? ExtractFirstTexture(r.sharedMaterial, "_BaseMap", "_MainTex");
+                            ?? ExtractFirstTexture(r.sharedMaterial, "_BaseMap", "_MainTex")
+                            ?? editorFallbackAlbedo;
                         Texture normalTex = ExtractFirstTexture(targetMat, "_BumpMap")
-                            ?? ExtractFirstTexture(r.sharedMaterial, "_BumpMap");
+                            ?? ExtractFirstTexture(r.sharedMaterial, "_BumpMap")
+                            ?? editorFallbackNormal;
+
+                        Color fallbackCol = baseTex != null
+                            ? Color.white
+                            : (isFemale ? new Color(0.28f, 0.72f, 0.78f, 1f) : new Color(0.84f, 0.68f, 0.28f, 1f));
 
                         Material runtimeMat = new Material(activeLit)
                         {
                             name = (targetMat != null ? targetMat.name : name) + "_FixedLit",
-                            color = Color.white
+                            color = fallbackCol
                         };
-                        if (runtimeMat.HasProperty("_BaseColor")) runtimeMat.SetColor("_BaseColor", Color.white);
-                        if (runtimeMat.HasProperty("_Color")) runtimeMat.SetColor("_Color", Color.white);
+                        if (runtimeMat.HasProperty("_BaseColor")) runtimeMat.SetColor("_BaseColor", fallbackCol);
+                        if (runtimeMat.HasProperty("_Color")) runtimeMat.SetColor("_Color", fallbackCol);
                         if (baseTex != null)
                         {
                             if (runtimeMat.HasProperty("_BaseMap")) runtimeMat.SetTexture("_BaseMap", baseTex);
@@ -969,12 +1000,6 @@ namespace ProjectShrink.Shop
 
             Matrix4x4 prevMatrix = GameHudTheme.BeginScaledGui(out float vW, out float vH);
 
-            float cardW = 296f;
-            float cardH = 54f;
-            float cardX = (vW - cardW) * 0.5f;
-            float cardY = vH - cardH - 36f;
-
-            GameHudTheme.DrawCard(new Rect(cardX, cardY, cardW, cardH), GameHudTheme.AccentAmber, 0.94f);
             string titleIcon = IsVipShopNpc ? "👑" : (enableDialogueBeforeShop ? "💬" : "🛒");
             bool alreadyHasVip = npcDisplayName.IndexOf("vip", StringComparison.OrdinalIgnoreCase) >= 0;
             string vipSuffix = (IsVipShopNpc && !alreadyHasVip) ? " (VIP)" : "";
@@ -983,9 +1008,31 @@ namespace ProjectShrink.Shop
                 ? $"⚡ [Phím {interactKey}] hoặc Click để Giao Tiếp"
                 : (IsVipShopNpc ? $"⚡ [Phím {interactKey}] hoặc Click để Mở Shop VIP" : $"⚡ [Phím {interactKey}] hoặc Click để Mở Shop");
 
-            GUI.Label(new Rect(cardX + 8f, cardY + 5f, cardW - 16f, 20f), promptTitle, GameHudTheme.HeaderStyle);
+            if (s_promptTitleStyle == null)
+            {
+                s_promptTitleStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 13,
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter,
+                    wordWrap = false,
+                    clipping = TextClipping.Overflow
+                };
+            }
+            s_promptTitleStyle.normal.textColor = IsVipShopNpc ? GameHudTheme.AccentAmber : GameHudTheme.AccentCyan;
 
-            if (GUI.Button(new Rect(cardX + 12f, cardY + 27f, cardW - 24f, 21f), promptBtn, GameHudTheme.PillBtnStyle))
+            float titleW = s_promptTitleStyle.CalcSize(new GUIContent(promptTitle)).x;
+            float btnTextW = GameHudTheme.PillBtnStyle.CalcSize(new GUIContent(promptBtn)).x;
+            float cardW = Mathf.Clamp(Mathf.Max(320f, titleW + 40f, btnTextW + 48f), 320f, Mathf.Max(324f, vW - 36f));
+            float cardH = 66f;
+            float cardX = (vW - cardW) * 0.5f;
+            float cardY = vH - cardH - 52f; // nằm trên thanh [M] Chọn Map / Cài Đặt [F10]
+
+            GameHudTheme.DrawCard(new Rect(cardX, cardY, cardW, cardH), GameHudTheme.AccentAmber, 0.96f);
+
+            GUI.Label(new Rect(cardX + 10f, cardY + 6f, cardW - 20f, 22f), promptTitle, s_promptTitleStyle);
+
+            if (GUI.Button(new Rect(cardX + 14f, cardY + 33f, cardW - 28f, 26f), promptBtn, GameHudTheme.PillBtnStyle))
             {
                 GUI.FocusControl(null);
                 BeginInteraction();
@@ -993,6 +1040,8 @@ namespace ProjectShrink.Shop
 
             GameHudTheme.EndScaledGui(prevMatrix);
         }
+
+        private static GUIStyle s_promptTitleStyle;
 
         private void DrawDialogueGui()
         {

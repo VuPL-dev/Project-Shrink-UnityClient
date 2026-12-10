@@ -1049,8 +1049,26 @@ public class InventoryManager : MonoBehaviour
         return true;
     }
 
+    private string recentPickupItemId = "";
+    private string recentPickupItemName = "";
+    private int recentPickupQty = 0;
+    private float itemHudShowUntilTime = -10f;
+    private const float ItemHudDisplayDuration = 2.8f;
+
+    private void NotifyRecentItemHudPopup(string id, string name, int addedQty)
+    {
+        if (string.IsNullOrEmpty(id) || addedQty <= 0) return;
+        if (Time.timeSinceLevelLoad <= 0.65f) return;
+
+        recentPickupItemId = id;
+        recentPickupItemName = string.IsNullOrEmpty(name) ? id : name;
+        recentPickupQty = addedQty;
+        itemHudShowUntilTime = Time.unscaledTime + ItemHudDisplayDuration;
+    }
+
     public bool AddItem(string id, string name, string desc, int quantity, float heal = 30f, string itemType = "Consumable")
     {
+        int totalAdded = 0;
         foreach (var item in items)
         {
             if (item.itemId == id && item.quantity < item.maxStack)
@@ -1059,12 +1077,14 @@ public class InventoryManager : MonoBehaviour
                 int toAdd = Mathf.Min(space, quantity);
                 item.quantity += toAdd;
                 quantity -= toAdd;
+                totalAdded += toAdd;
 
                 if (quantity <= 0)
                 {
                     if (selectedSlotIndex < 0) selectedSlotIndex = 0;
+                    NotifyRecentItemHudPopup(id, name, totalAdded);
                     OnInventoryChanged(id, toAdd, true);
-                    OnItemAdded?.Invoke(id, toAdd);
+                    OnItemAdded?.Invoke(id, totalAdded);
                     return true;
                 }
             }
@@ -1073,9 +1093,19 @@ public class InventoryManager : MonoBehaviour
         if (items.Count < totalSlots && quantity > 0)
         {
             items.Add(new SlotItem(id, name, desc, quantity, heal, itemType));
+            totalAdded += quantity;
             if (selectedSlotIndex < 0) selectedSlotIndex = 0;
+            NotifyRecentItemHudPopup(id, name, totalAdded);
             OnInventoryChanged(id, quantity, true);
-            OnItemAdded?.Invoke(id, quantity);
+            OnItemAdded?.Invoke(id, totalAdded);
+            return true;
+        }
+
+        if (totalAdded > 0)
+        {
+            if (selectedSlotIndex < 0) selectedSlotIndex = 0;
+            NotifyRecentItemHudPopup(id, name, totalAdded);
+            OnItemAdded?.Invoke(id, totalAdded);
             return true;
         }
 
@@ -1721,8 +1751,13 @@ public class InventoryManager : MonoBehaviour
             || ProjectShrink.UI.InGameSettingsMenu.IsMenuOpen;
 
         if (!isInventoryOpen && hideHudForModal) return;
-        if (!isInventoryOpen && items.Count == 0 && !isSpearEquipped && !isHammerEquipped && !isTorchEquipped) return;
-        if (!isInventoryOpen && Event.current.type != EventType.Repaint) return;
+
+        if (!isInventoryOpen)
+        {
+            ItemPickup.RenderGlobalToastIfNeeded();
+            if (Time.unscaledTime >= itemHudShowUntilTime || string.IsNullOrEmpty(recentPickupItemId)) return;
+            if (Event.current.type != EventType.Repaint) return;
+        }
 
         EnsureGuiStylesInitialized();
 
@@ -2459,38 +2494,91 @@ public class InventoryManager : MonoBehaviour
 
     void DrawOwnedItemHudSlot(float virtualH)
     {
+        float remaining = itemHudShowUntilTime - Time.unscaledTime;
+        if (remaining <= 0f || string.IsNullOrEmpty(recentPickupItemId)) return;
+
+        float alpha = remaining > 0.45f ? 1f : Mathf.Clamp01(remaining / 0.45f);
         float boxX = 14f;
-        float boxY = virtualH - 84f;
-        float boxW = 305f;
+        float boxY = virtualH - 122f; // Đặt cao hơn thanh nút [M] Chọn Map & Cài Đặt [F10] bên dưới để không đè nhau
+        float boxW = 360f;
         float boxH = 70f;
 
-        GUI.color = new Color(0.22f, 0.92f, 0.58f, 0.92f);
+        Color prevCol = GUI.color;
+        GUI.color = new Color(0.22f, 0.92f, 0.58f, 0.92f * alpha);
         GUI.DrawTexture(new Rect(boxX - 1.5f, boxY - 1.5f, boxW + 3f, boxH + 3f), Texture2D.whiteTexture);
-        GUI.color = new Color(0.06f, 0.10f, 0.14f, 0.92f);
+        GUI.color = new Color(0.06f, 0.10f, 0.14f, 0.93f * alpha);
         GUI.DrawTexture(new Rect(boxX, boxY, boxW, boxH), Texture2D.whiteTexture);
 
-        SlotItem displayItem = items.Count > 0 ? items[0] : null;
-        string iconId = isSpearEquipped ? "poison_thorn_spear" : (isHammerEquipped ? "stone_hammer" : (isTorchEquipped ? "torch" : (displayItem != null ? displayItem.itemId : "health_syringe")));
-        Texture2D iconTex = GetItemIconTexture(iconId);
+        Texture2D iconTex = GetItemIconTexture(recentPickupItemId);
 
         Rect iconBox = new Rect(boxX + 7f, boxY + 7f, 56f, 56f);
-        GUI.color = new Color(0.12f, 0.24f, 0.27f, 0.98f);
+        GUI.color = new Color(0.12f, 0.24f, 0.27f, 0.98f * alpha);
         GUI.DrawTexture(iconBox, Texture2D.whiteTexture);
-        GUI.color = Color.white;
+        GUI.color = new Color(1f, 1f, 1f, alpha);
 
         if (iconTex != null)
         {
             GUI.DrawTexture(new Rect(iconBox.x + 3f, iconBox.y + 3f, 50f, 50f), iconTex, ScaleMode.ScaleToFit, true);
         }
 
-        string titleTxt = isSpearEquipped ? "⚔️ Cầm: Giáo Gai Độc (+25 DMG)"
-            : (isHammerEquipped ? "🔨 Cầm: Búa Đá Chiến (+18 DMG)"
-                : (isTorchEquipped ? "🏮 Cầm: Đuốc Phát Sáng"
-                    : (displayItem != null ? $"{displayItem.itemName} (Tổng {items.Count} món)" : "Túi đồ rỗng")));
+        int ownedCount = GetItemCount(recentPickupItemId);
+        string titleTxt = $"+{recentPickupQty} {recentPickupItemName} (Đang có: {ownedCount})";
         GUI.Label(new Rect(boxX + 70f, boxY + 6f, boxW - 76f, 20f), titleTxt, s_hudNameStyle);
 
-        GUI.Label(new Rect(boxX + 70f, boxY + 27f, boxW - 76f, 18f), "🎒 [B] Túi Đồ  |  🔨 [C] Chế Tạo", s_hudKeyStyle);
-        GUI.Label(new Rect(boxX + 70f, boxY + 46f, boxW - 76f, 18f), "💊 [H] Dùng nhanh Ống Tiêm (+30 HP)", s_hudKeyStyle);
+        GetPickupHudHintLines(recentPickupItemId, out string hintLine2, out string hintLine3);
+        GUI.Label(new Rect(boxX + 70f, boxY + 27f, boxW - 76f, 18f), hintLine2, s_hudKeyStyle);
+        GUI.Label(new Rect(boxX + 70f, boxY + 46f, boxW - 76f, 18f), hintLine3, s_hudKeyStyle);
+        GUI.color = prevCol;
+    }
+
+    /// <summary>Gợi ý công dụng + phím tắt phù hợp với đúng loại vật phẩm vừa nhặt.</summary>
+    static void GetPickupHudHintLines(string itemId, out string line2, out string line3)
+    {
+        switch ((itemId ?? "").ToLowerInvariant())
+        {
+            case "health_syringe":
+                line2 = "💊 Vật phẩm Hồi phục (+30 HP)";
+                line3 = "⌨️ Nhấn [H] hồi máu nhanh  •  [B] Túi Đồ";
+                break;
+            case "antidote_serum":
+                line2 = "🧪 Huyết Thanh Giải Độc (-45% Độc tố)";
+                line3 = "⌨️ Nhấn [V] giải độc nhanh  •  [B] Túi Đồ";
+                break;
+            case "stone_hammer":
+                line2 = "🔨 Vũ khí cận chiến";
+                line3 = "⌨️ Mở Túi Đồ [B] để cầm lên tay";
+                break;
+            case "poison_thorn_spear":
+                line2 = "⚔️ Vũ khí cận chiến (Giáo Gai Độc)";
+                line3 = "⌨️ Mở Túi Đồ [B] để trang bị";
+                break;
+            case "torch":
+                line2 = "🏮 Công cụ thắp sáng & đốt mạng nhện";
+                line3 = "⌨️ Mở Túi Đồ [B] để cầm Đuốc";
+                break;
+            case "ladder":
+                line2 = "🪜 Công cụ leo lên vị trí cao";
+                line3 = "⌨️ Tới điểm đặt thang nhấn [E]";
+                break;
+            case "backpack":
+                line2 = "🎒 Trang bị mở rộng Túi Đồ";
+                line3 = "⌨️ Mở Túi Đồ [B] để trang bị";
+                break;
+            case "serum_vial":
+            case "catalyst_core":
+            case "keycard_clue":
+                line2 = "🔑 Vật phẩm Nhiệm vụ quan trọng";
+                line3 = "⌨️ Mang tới thiết bị nhiệm vụ nhấn [E]";
+                break;
+            case "gold_coin":
+                line2 = "🪙 Tiền tệ trong game";
+                line3 = "⌨️ Dùng tại Cửa hàng NPC [E]";
+                break;
+            default:
+                line2 = "🧱 Nguyên liệu dùng để Chế tạo";
+                line3 = "⌨️ Nhấn [C] mở Bàn Chế Tạo  •  [B] Túi Đồ";
+                break;
+        }
     }
 
     // ============================================================

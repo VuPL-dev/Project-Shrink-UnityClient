@@ -7,12 +7,14 @@ public static class ApiConfig
     public const string BASE_URL = "http://localhost:3000";
 
     // ---- Auth Endpoints ----
-    public const string LOGIN        = BASE_URL + "/api/auth/login";
-    public const string LOGOUT       = BASE_URL + "/api/auth/logout";
-    public const string HEARTBEAT    = BASE_URL + "/api/auth/heartbeat";
-    public const string REGISTER     = BASE_URL + "/api/auth/register";
-    public const string SEND_OTP     = BASE_URL + "/api/auth/send-otp";
-    public const string VERIFY_OTP   = BASE_URL + "/api/auth/verify-otp";
+    public const string LOGIN              = BASE_URL + "/api/auth/login";
+    public const string LOGOUT             = BASE_URL + "/api/auth/logout";
+    public const string HEARTBEAT          = BASE_URL + "/api/auth/heartbeat";
+    public const string SESSION_STATUS     = BASE_URL + "/api/v1/auth/session-status";
+    public const string REGISTER           = BASE_URL + "/api/auth/register";
+    public const string SEND_OTP           = BASE_URL + "/api/auth/send-otp";
+    public const string RESET_PASSWORD_OTP = BASE_URL + "/api/auth/reset-password-otp";
+    public const string VERIFY_OTP         = BASE_URL + "/api/auth/verify-otp";
 
     // ---- Game Data Endpoints ----
     public const string GAME_ATTRS   = BASE_URL + "/api/v1/game/attributes";

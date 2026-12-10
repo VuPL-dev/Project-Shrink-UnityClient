@@ -163,6 +163,10 @@ public class FinalBossAI : MonoBehaviour
         }
     }
 
+    private bool hasServerDropConfig = false;
+    private string serverDropItemId = "";
+    private float serverDropRate = 1f;
+
     public void ApplyServerConfig()
     {
         if (InventoryManager.ServerEnemyCache == null) return;
@@ -186,6 +190,10 @@ public class FinalBossAI : MonoBehaviour
 
         if (matched != null)
         {
+            hasServerDropConfig = true;
+            serverDropItemId = (matched.dropItemId ?? "").Trim();
+            serverDropRate = matched.dropRate;
+
             float oldMax = maxHealth;
             if (matched.hp >= 50f) maxHealth = matched.hp;
             if (matched.damage > 0f)
@@ -709,7 +717,22 @@ public class FinalBossAI : MonoBehaviour
         PlayerHealth.AddCoins(bossRewardCoins, showToast: true, recordRewardHistory: true, rewardSource: "Hạ Boss cuối: Thủ Lĩnh Đột Biến (Map 7)", sourceCategory: "BOSS_KILL");
         if (proxyEnemy != null)
         {
-            proxyEnemy.SpawnDroppedSyringeAt(new Vector3(transform.position.x - 0.45f, floorY + 0.02f, transform.position.z - 0.25f));
+            Vector3 bossDropPos = new Vector3(transform.position.x - 0.45f, floorY + 0.02f, transform.position.z - 0.25f);
+            if (hasServerDropConfig)
+            {
+                float chance = serverDropRate > 1f ? Mathf.Clamp01(serverDropRate / 100f) : Mathf.Clamp01(serverDropRate);
+                if (!string.IsNullOrEmpty(serverDropItemId) && chance > 0f && UnityEngine.Random.value <= chance)
+                {
+                    if (string.Equals(serverDropItemId, "health_syringe", System.StringComparison.OrdinalIgnoreCase))
+                        proxyEnemy.SpawnDroppedSyringeAt(bossDropPos);
+                    else
+                        ItemPickup.CreateWorldDropById(serverDropItemId, bossDropPos);
+                }
+            }
+            else
+            {
+                proxyEnemy.SpawnDroppedSyringeAt(bossDropPos);
+            }
         }
 
         if (bossAuraLight != null)

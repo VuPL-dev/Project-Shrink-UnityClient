@@ -30,6 +30,15 @@ public class AuthManager : MonoBehaviour
 
     // Key lưu trữ token vào bộ nhớ máy người chơi
     private const string PREF_KEY_TOKEN = "USER_JWT_TOKEN";
+    private const float SESSION_CHECK_INTERVAL = 5f;
+
+    public static string PendingBanNotice { get; private set; }
+
+    private Coroutine sessionWatchCoroutine;
+    private bool isHandlingBanKick = false;
+    private string activeBanAlertMessage = null;
+    private Texture2D banBackdropTex;
+    private Texture2D banPanelTex;
 
     private void Awake()
     {
@@ -38,6 +47,7 @@ public class AuthManager : MonoBehaviour
             Instance = this;
             DontDestroyOnLoad(gameObject);
             LoadSavedToken();
+            StartSessionWatcher();
         }
         else
         {
@@ -70,6 +80,11 @@ public class AuthManager : MonoBehaviour
         {
             NotifyServerLogoutOnQuit();
             StopHeartbeat();
+            if (sessionWatchCoroutine != null)
+            {
+                StopCoroutine(sessionWatchCoroutine);
+                sessionWatchCoroutine = null;
+            }
         }
     }
 
@@ -94,11 +109,19 @@ public class AuthManager : MonoBehaviour
     }
 
     /// <summary>
-    /// Đăng ký tài khoản mới (Username, Password, Email).
+    /// Đăng ký tài khoản mới chuẩn: Username + Email + Mã OTP + Password + ConfirmPassword.
+    /// Không tự động đăng nhập mà trả về màn hình Đăng nhập để người chơi đăng nhập chính thức.
     /// </summary>
-    public void Register(string username, string password, string email, Action<ApiResponse<UserInfo>> onSuccess, Action<string> onError)
+    public void Register(string username, string email, string otp, string password, string confirmPassword, Action<ApiResponse<UserInfo>> onSuccess, Action<string> onError)
     {
-        RegisterRequest reqData = new RegisterRequest { username = username, password = password, email = email };
+        RegisterRequest reqData = new RegisterRequest
+        {
+            username = username,
+            email = email,
+            otp = otp,
+            password = password,
+            confirmPassword = confirmPassword
+        };
         StartCoroutine(PostRequest<ApiResponse<UserInfo>>(ApiConfig.REGISTER, reqData, (res) =>
         {
             if (res.success)
@@ -113,11 +136,21 @@ public class AuthManager : MonoBehaviour
     }
 
     /// <summary>
-    /// Gửi mã xác nhận OTP qua Gmail.
+    /// Gửi mã xác nhận OTP qua Email cho mục đích Đăng ký ('register') hoặc Quên mật khẩu ('reset').
     /// </summary>
     public void SendOtp(string email, Action<AuthResponse> onSuccess, Action<string> onError)
     {
-        SendOtpRequest reqData = new SendOtpRequest { email = email };
+        SendOtp(email, "register", "", onSuccess, onError);
+    }
+
+    public void SendOtp(string email, string purpose, string username, Action<AuthResponse> onSuccess, Action<string> onError)
+    {
+        SendOtpRequest reqData = new SendOtpRequest
+        {
+            email = email,
+            purpose = string.IsNullOrEmpty(purpose) ? "register" : purpose,
+            username = username ?? ""
+        };
         StartCoroutine(PostRequest<AuthResponse>(ApiConfig.SEND_OTP, reqData, (res) =>
         {
             if (res.success)
@@ -127,6 +160,31 @@ public class AuthManager : MonoBehaviour
             else
             {
                 onError?.Invoke(string.IsNullOrEmpty(res.message) ? "Gửi OTP thất bại!" : res.message);
+            }
+        }, onError));
+    }
+
+    /// <summary>
+    /// Đặt lại mật khẩu mới bằng Email + Mã OTP (Quên mật khẩu), sau đó quay về màn Đăng nhập.
+    /// </summary>
+    public void ResetPasswordWithOtp(string email, string otp, string newPassword, string confirmPassword, Action<AuthResponse> onSuccess, Action<string> onError)
+    {
+        ResetPasswordOtpRequest reqData = new ResetPasswordOtpRequest
+        {
+            email = email,
+            otp = otp,
+            newPassword = newPassword,
+            confirmPassword = confirmPassword
+        };
+        StartCoroutine(PostRequest<AuthResponse>(ApiConfig.RESET_PASSWORD_OTP, reqData, (res) =>
+        {
+            if (res.success)
+            {
+                onSuccess?.Invoke(res);
+            }
+            else
+            {
+                onError?.Invoke(string.IsNullOrEmpty(res.message) ? "Đặt lại mật khẩu thất bại!" : res.message);
             }
         }, onError));
     }
@@ -184,12 +242,174 @@ public class AuthManager : MonoBehaviour
     {
         CurrentToken = token;
         CurrentUser = user;
+        PendingBanNotice = null;
+        activeBanAlertMessage = null;
+        isHandlingBanKick = false;
         hasActiveServerSession = true;
         logoutSentForCurrentSession = false;
         PlayerPrefs.SetString(PREF_KEY_TOKEN, token);
         PlayerPrefs.Save();
         StartHeartbeat();
+        StartSessionWatcher();
         Debug.Log($"[AuthManager] Đăng nhập thành công! User: {user?.username} ({user?.role})");
+    }
+
+    private void StartSessionWatcher()
+    {
+        if (sessionWatchCoroutine == null && isActiveAndEnabled)
+        {
+            sessionWatchCoroutine = StartCoroutine(WatchSessionStatusCoroutine());
+        }
+    }
+
+    private IEnumerator WatchSessionStatusCoroutine()
+    {
+        while (true)
+        {
+            yield return new WaitForSecondsRealtime(SESSION_CHECK_INTERVAL);
+
+            if (!IsLoggedIn || isHandlingBanKick) continue;
+
+            string activeScene = SceneManager.GetActiveScene().name;
+            if (string.Equals(activeScene, "login", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            using (UnityWebRequest req = UnityWebRequest.Get(ApiConfig.SESSION_STATUS))
+            {
+                req.SetRequestHeader("Authorization", "Bearer " + CurrentToken);
+                req.timeout = 8;
+                yield return req.SendWebRequest();
+
+                if (req.responseCode == 403 || req.responseCode == 401)
+                {
+                    string body = req.downloadHandler != null ? req.downloadHandler.text : string.Empty;
+                    bool isBanned = req.responseCode == 403 &&
+                                    (string.IsNullOrEmpty(body) || body.Contains("ACCOUNT_BANNED"));
+
+                    if (isBanned || req.responseCode == 401)
+                    {
+                        string msg = isBanned
+                            ? "Tài khoản của bạn đã bị khóa bởi quản trị viên!"
+                            : "Phiên đăng nhập không còn hợp lệ hoặc tài khoản đã bị xóa.";
+                        try
+                        {
+                            if (!string.IsNullOrEmpty(body))
+                            {
+                                AuthResponse errResp = JsonUtility.FromJson<AuthResponse>(body);
+                                if (errResp != null && !string.IsNullOrEmpty(errResp.message))
+                                {
+                                    msg = errResp.message;
+                                }
+                            }
+                        }
+                        catch { }
+
+                        TriggerBanKick(msg);
+                    }
+                }
+            }
+        }
+    }
+
+    public static void NotifyBanned(string message)
+    {
+        if (Instance != null)
+        {
+            Instance.TriggerBanKick(message);
+        }
+    }
+
+    private void TriggerBanKick(string message)
+    {
+        if (isHandlingBanKick) return;
+        isHandlingBanKick = true;
+        activeBanAlertMessage = string.IsNullOrEmpty(message)
+            ? "Tài khoản của bạn đã bị khóa bởi quản trị viên!"
+            : message;
+        PendingBanNotice = activeBanAlertMessage;
+
+        Debug.LogWarning($"[AuthManager] Phiên chơi bị ngắt do khóa tài khoản: {activeBanAlertMessage}");
+        Logout();
+
+        Time.timeScale = 0f;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+
+        StartCoroutine(RedirectToLoginAfterDelayCoroutine());
+    }
+
+    private IEnumerator RedirectToLoginAfterDelayCoroutine()
+    {
+        yield return new WaitForSecondsRealtime(3f);
+        ReturnToLoginScene();
+    }
+
+    private void ReturnToLoginScene()
+    {
+        Time.timeScale = 1f;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        isHandlingBanKick = false;
+
+        string activeScene = SceneManager.GetActiveScene().name;
+        if (!string.Equals(activeScene, "login", StringComparison.OrdinalIgnoreCase))
+        {
+            SceneManager.LoadScene("login");
+        }
+    }
+
+    private void OnGUI()
+    {
+        if (string.IsNullOrEmpty(activeBanAlertMessage)) return;
+
+        if (banBackdropTex == null)
+        {
+            banBackdropTex = new Texture2D(1, 1);
+            banBackdropTex.SetPixel(0, 0, new Color(0f, 0f, 0f, 0.78f));
+            banBackdropTex.Apply();
+        }
+        if (banPanelTex == null)
+        {
+            banPanelTex = new Texture2D(1, 1);
+            banPanelTex.SetPixel(0, 0, new Color(0.14f, 0.05f, 0.07f, 0.97f));
+            banPanelTex.Apply();
+        }
+
+        GUI.depth = -1000;
+        GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), banBackdropTex);
+
+        float boxW = Mathf.Min(520f, Screen.width - 40f);
+        float boxH = 210f;
+        Rect box = new Rect((Screen.width - boxW) * 0.5f, (Screen.height - boxH) * 0.5f, boxW, boxH);
+        GUI.DrawTexture(box, banPanelTex);
+
+        GUIStyle titleStyle = new GUIStyle(GUI.skin.label)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            fontSize = 20,
+            fontStyle = FontStyle.Bold,
+            wordWrap = true,
+        };
+        titleStyle.normal.textColor = new Color(1f, 0.35f, 0.35f, 1f);
+
+        GUIStyle bodyStyle = new GUIStyle(GUI.skin.label)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            fontSize = 15,
+            wordWrap = true,
+        };
+        bodyStyle.normal.textColor = Color.white;
+
+        GUI.Label(new Rect(box.x + 20f, box.y + 18f, box.width - 40f, 36f), "TÀI KHOẢN ĐÃ BỊ KHÓA", titleStyle);
+        GUI.Label(new Rect(box.x + 24f, box.y + 62f, box.width - 48f, 78f), activeBanAlertMessage, bodyStyle);
+
+        if (GUI.Button(new Rect(box.x + (box.width - 180f) * 0.5f, box.y + 152f, 180f, 36f), "Về màn hình Đăng nhập"))
+        {
+            activeBanAlertMessage = null;
+            ReturnToLoginScene();
+        }
     }
 
     private void StartHeartbeat()

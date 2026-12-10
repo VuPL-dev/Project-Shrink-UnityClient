@@ -32,6 +32,7 @@ public class Map7QuestManager : MonoBehaviour
         public int currentCount;
         public int targetCount;
         public bool isCompleted;
+        public bool forcedByWeb;
 
         public MissionState(string key, string titleText, string type, int target)
         {
@@ -41,6 +42,7 @@ public class Map7QuestManager : MonoBehaviour
             currentCount = 0;
             targetCount = target;
             isCompleted = false;
+            forcedByWeb = false;
         }
     }
 
@@ -203,9 +205,13 @@ public class Map7QuestManager : MonoBehaviour
         SetupAudioSources();
         LoadEnemyAndItemTemplates();
         SetupGameplayOnOriginalRoom7();
+        ApplyWebQuestOverrides();
         PlayReactorAmbientMusic();
 
-        ItemPickup.ShowToast("⚛️ MAP 7: Phòng Lõi Trung Tâm — Tiến tới bệ Máy Phóng Đại bấm [E] lắp Lõi Kích Hoạt!");
+        if (!questFullyCompleted && !bossSpawned)
+        {
+            ItemPickup.ShowToast("⚛️ MAP 7: Phòng Lõi Trung Tâm — Tiến tới bệ Máy Phóng Đại bấm [E] lắp Lõi Kích Hoạt!");
+        }
     }
 
     private void InitMissions()
@@ -232,6 +238,8 @@ public class Map7QuestManager : MonoBehaviour
     private void ApplyWebQuestOverrides()
     {
         bool wholeMapForced = ProjectShrink.Quests.WebQuestSyncManager.IsQuestForceCompleted("QUEST_MAIN_MAP7");
+        bool canShowLiveToast = Time.timeSinceLevelLoad > 0.6f;
+
         for (int i = 0; i < missions.Count; i++)
         {
             MissionState m = missions[i];
@@ -241,17 +249,95 @@ public class Map7QuestManager : MonoBehaviour
                 if (!string.IsNullOrEmpty(t)) m.title = t;
                 if (c > 0) m.targetCount = c;
             }
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted(m.missionKey))
+
+            bool isForced = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted(m.missionKey);
+            if (isForced)
             {
+                bool newlyCompleted = !m.isCompleted;
+                m.forcedByWeb = true;
                 m.currentCount = m.targetCount;
                 m.isCompleted = true;
-                if (m.missionKey == "MS_ROOM7_FINAL_BOSS") bossDefeated = true;
+
+                if (m.missionKey == "MS_ROOM7_INSERT_CORE")
+                {
+                    coreInserted = true;
+                    if (insertedCoreVisual != null) insertedCoreVisual.gameObject.SetActive(true);
+                    if (socketOrbRenderer != null)
+                        socketOrbRenderer.sharedMaterial = ItemModelFactory.MakeMat(new Color(0.20f, 0.52f, 0.36f), 0.35f, 0.26f);
+                }
+                else if (m.missionKey == "MS_ROOM7_POWER_NODES")
+                {
+                    coreInserted = true;
+                    poweredNodesCount = 3;
+                    for (int n = 0; n < 3; n++)
+                    {
+                        nodePoweredStates[n] = true;
+                        SetPowerNodeVisualActive(n, true);
+                        if (energyBeams[n] != null && energyBeams[n].root != null)
+                        {
+                            energyBeams[n].active = true;
+                            energyBeams[n].root.SetActive(true);
+                        }
+                    }
+                    if (collectorApexRenderer != null)
+                        collectorApexRenderer.sharedMaterial = ItemModelFactory.MakeMat(new Color(0.20f, 0.52f, 0.42f), 0.36f, 0.28f);
+                }
+                else if (m.missionKey == "MS_ROOM7_FINAL_BOSS")
+                {
+                    bossDefeated = true;
+                    if (spawnedFinalBoss != null) spawnedFinalBoss.gameObject.SetActive(false);
+                    if (FinalBossAI.ActiveBoss != null) FinalBossAI.ActiveBoss.gameObject.SetActive(false);
+                }
+                else if (m.missionKey == "MS_ROOM7_ACTIVATE_MACHINE")
+                {
+                    bossDefeated = true;
+                    machineActivated = true;
+                }
+
+                if (newlyCompleted && canShowLiveToast)
+                {
+                    GameAudioManager.PlayMissionComplete();
+                    ItemPickup.ShowToast($"✅ Hoàn thành nhiệm vụ: {m.title}!");
+                }
             }
+            else if (m.forcedByWeb)
+            {
+                m.forcedByWeb = false;
+                m.isCompleted = false;
+                m.currentCount = 0;
+                questFullyCompleted = false;
+                if (m.missionKey == "MS_ROOM7_INSERT_CORE") coreInserted = false;
+                else if (m.missionKey == "MS_ROOM7_POWER_NODES")
+                {
+                    poweredNodesCount = 0;
+                    for (int n = 0; n < 3; n++) nodePoweredStates[n] = false;
+                }
+                else if (m.missionKey == "MS_ROOM7_FINAL_BOSS") { bossDefeated = false; bossSpawned = false; }
+                else if (m.missionKey == "MS_ROOM7_ACTIVATE_MACHINE") machineActivated = false;
+            }
+
             if (m.currentCount >= m.targetCount) m.isCompleted = true;
         }
+
+        activeMissionIndex = 0;
         while (activeMissionIndex < missions.Count && missions[activeMissionIndex].isCompleted)
         {
             activeMissionIndex++;
+        }
+
+        questFullyCompleted = (activeMissionIndex >= missions.Count || wholeMapForced);
+
+        // Nếu Nhiệm vụ 1 & 2 đã xong (do người chơi hoặc Admin tích) và Nhiệm vụ 3 (Final Boss) chưa xong -> Tự động triệu hồi Final Boss!
+        if (!questFullyCompleted
+            && missions.Count >= 3
+            && missions[0].isCompleted
+            && missions[1].isCompleted
+            && !missions[2].isCompleted
+            && !bossDefeated
+            && !bossSpawned
+            && sizeRestorerMachineRoot != null)
+        {
+            StartCoroutine(SpawnFinalBossSequenceRoutine());
         }
     }
 
@@ -1550,55 +1636,61 @@ public class Map7QuestManager : MonoBehaviour
         float uiScale = ProjectShrink.UI.GameHudTheme.GetUiScale();
         Matrix4x4 prevMatrix = ProjectShrink.UI.GameHudTheme.BeginScaledGui(out float vW, out float vH);
 
-        if (showTracker)
+        int doneCount = 0;
+        for (int i = 0; i < missions.Count; i++) if (missions[i].isCompleted) doneCount++;
+        int incompleteCount = missions.Count - doneCount;
+
+        if (incompleteCount > 0 && !questFullyCompleted)
         {
-            int doneCount = 0;
-            for (int i = 0; i < missions.Count; i++) if (missions[i].isCompleted) doneCount++;
-
-            float w = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
-            float rowH = ProjectShrink.UI.GameHudTheme.QuestRowHeight;
-            float h = 40f + missions.Count * rowH + 34f;
-            float x = vW - w - 12f;
-            float topY = 10f;
-
-            ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(x, topY, w, h), ProjectShrink.UI.GameHudTheme.AccentCyan, 0.88f);
-
-            GUI.Label(new Rect(x + 10f, topY + 6f, w - 76f, 20f), $"NHIỆM VỤ MAP 7 ({doneCount}/{missions.Count})", ProjectShrink.UI.GameHudTheme.HeaderStyle);
-            if (GUI.Button(new Rect(x + w - 64f, topY + 6f, 28f, 18f), "?", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
-                showQuickHelp = !showQuickHelp;
-            if (GUI.Button(new Rect(x + w - 34f, topY + 6f, 28f, 18f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
-                showTracker = false;
-
-            float prog01 = missions.Count > 0 ? (float)doneCount / missions.Count : 0f;
-            ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(x + 10f, topY + 29f, w - 18f, 5f), prog01, ProjectShrink.UI.GameHudTheme.AccentEmerald);
-
-            float y = topY + 38f;
-            for (int i = 0; i < missions.Count; i++)
+            if (showTracker)
             {
-                MissionState m = missions[i];
-                bool isCurrent = (!m.isCompleted && i == activeMissionIndex);
-                if (isCurrent)
+                float w = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
+                float rowH = ProjectShrink.UI.GameHudTheme.QuestRowHeight;
+                float h = 40f + incompleteCount * rowH + 34f;
+                float x = vW - w - 12f;
+                float topY = 10f;
+
+                ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(x, topY, w, h), ProjectShrink.UI.GameHudTheme.AccentCyan, 0.88f);
+
+                GUI.Label(new Rect(x + 10f, topY + 6f, w - 76f, 20f), $"NHIỆM VỤ MAP 7 ({doneCount}/{missions.Count})", ProjectShrink.UI.GameHudTheme.HeaderStyle);
+                if (GUI.Button(new Rect(x + w - 64f, topY + 6f, 28f, 18f), "?", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    showQuickHelp = !showQuickHelp;
+                if (GUI.Button(new Rect(x + w - 34f, topY + 6f, 28f, 18f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    showTracker = false;
+
+                float prog01 = missions.Count > 0 ? (float)doneCount / missions.Count : 0f;
+                ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(x + 10f, topY + 29f, w - 18f, 5f), prog01, ProjectShrink.UI.GameHudTheme.AccentEmerald);
+
+                float y = topY + 38f;
+                for (int i = 0; i < missions.Count; i++)
                 {
-                    ProjectShrink.UI.GameHudTheme.DrawActiveRowHighlight(new Rect(x + 6f, y, w - 12f, rowH));
+                    MissionState m = missions[i];
+                    if (m.isCompleted) continue; // Tự động ẩn nhiệm vụ đã hoàn thành
+
+                    bool isCurrent = (i == activeMissionIndex);
+                    if (isCurrent)
+                    {
+                        ProjectShrink.UI.GameHudTheme.DrawActiveRowHighlight(new Rect(x + 6f, y, w - 12f, rowH));
+                    }
+
+                    string prefix = isCurrent ? "▶ " : "• ";
+                    GUIStyle st = isCurrent
+                        ? ProjectShrink.UI.GameHudTheme.TaskActiveStyle
+                        : ProjectShrink.UI.GameHudTheme.TaskLockedStyle;
+                    string prog = m.targetCount > 1 ? $" ({m.currentCount}/{m.targetCount})" : "";
+                    GUI.Label(new Rect(x + 10f, y, w - 16f, rowH), $"{prefix}{i + 1}. {m.title}{prog}", st);
+                    y += rowH;
                 }
 
-                string prefix = m.isCompleted ? "✔ " : (isCurrent ? "▶ " : "• ");
-                GUIStyle st = m.isCompleted
-                    ? ProjectShrink.UI.GameHudTheme.TaskDoneStyle
-                    : (isCurrent ? ProjectShrink.UI.GameHudTheme.TaskActiveStyle : ProjectShrink.UI.GameHudTheme.TaskLockedStyle);
-                string prog = m.targetCount > 1 ? $" ({m.currentCount}/{m.targetCount})" : "";
-                GUI.Label(new Rect(x + 10f, y, w - 16f, rowH), $"{prefix}{i + 1}. {m.title}{prog}", st);
-                y += rowH;
+                GUI.Label(new Rect(x + 10f, y + 3f, w - 16f, 28f), GetActiveGuidanceText(), ProjectShrink.UI.GameHudTheme.FooterStyle);
             }
-
-            GUI.Label(new Rect(x + 10f, y + 3f, w - 16f, 28f), GetActiveGuidanceText(), ProjectShrink.UI.GameHudTheme.FooterStyle);
-        }
-        else
-        {
-            Rect pill = new Rect(vW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, 10f, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
-            ProjectShrink.UI.GameHudTheme.DrawCard(pill, ProjectShrink.UI.GameHudTheme.AccentCyan, 0.86f);
-            if (GUI.Button(pill, "📋 Nhiệm Vụ Map 7 [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
-                showTracker = true;
+            else
+            {
+                Rect pill = new Rect(vW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, 10f, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
+                ProjectShrink.UI.GameHudTheme.DrawCard(pill, ProjectShrink.UI.GameHudTheme.AccentCyan, 0.86f);
+                if (GUI.Button(pill, $"📋 Nhiệm Vụ Map 7 ({incompleteCount}) [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    showTracker = true;
+            }
         }
 
         if (!PowerNodePuzzleUI.IsPuzzleOpen && !CodeLockPuzzleUI.IsPuzzleOpen &&

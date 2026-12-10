@@ -27,14 +27,27 @@ public class LoginRequest
 public class RegisterRequest
 {
     public string username;
-    public string password;
     public string email;
+    public string otp;
+    public string password;
+    public string confirmPassword;
 }
 
 [Serializable]
 public class SendOtpRequest
 {
     public string email;
+    public string username;
+    public string purpose;
+}
+
+[Serializable]
+public class ResetPasswordOtpRequest
+{
+    public string email;
+    public string otp;
+    public string newPassword;
+    public string confirmPassword;
 }
 
 [Serializable]
