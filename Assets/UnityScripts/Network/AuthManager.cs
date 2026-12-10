@@ -55,11 +55,19 @@ public class AuthManager : MonoBehaviour
     }
 
     /// <summary>
-    /// Đăng ký tài khoản mới (Username, Password, Email).
+    /// Đăng ký tài khoản mới chuẩn: Username + Email + Mã OTP + Password + ConfirmPassword.
+    /// Không tự động đăng nhập mà trả về màn hình Đăng nhập để người chơi đăng nhập chính thức.
     /// </summary>
-    public void Register(string username, string password, string email, Action<ApiResponse<UserInfo>> onSuccess, Action<string> onError)
+    public void Register(string username, string email, string otp, string password, string confirmPassword, Action<ApiResponse<UserInfo>> onSuccess, Action<string> onError)
     {
-        RegisterRequest reqData = new RegisterRequest { username = username, password = password, email = email };
+        RegisterRequest reqData = new RegisterRequest
+        {
+            username = username,
+            email = email,
+            otp = otp,
+            password = password,
+            confirmPassword = confirmPassword
+        };
         StartCoroutine(PostRequest<ApiResponse<UserInfo>>(ApiConfig.REGISTER, reqData, (res) =>
         {
             if (res.success)
@@ -74,11 +82,21 @@ public class AuthManager : MonoBehaviour
     }
 
     /// <summary>
-    /// Gửi mã xác nhận OTP qua Gmail.
+    /// Gửi mã xác nhận OTP qua Email cho mục đích Đăng ký ('register') hoặc Quên mật khẩu ('reset').
     /// </summary>
     public void SendOtp(string email, Action<AuthResponse> onSuccess, Action<string> onError)
     {
-        SendOtpRequest reqData = new SendOtpRequest { email = email };
+        SendOtp(email, "register", "", onSuccess, onError);
+    }
+
+    public void SendOtp(string email, string purpose, string username, Action<AuthResponse> onSuccess, Action<string> onError)
+    {
+        SendOtpRequest reqData = new SendOtpRequest
+        {
+            email = email,
+            purpose = string.IsNullOrEmpty(purpose) ? "register" : purpose,
+            username = username ?? ""
+        };
         StartCoroutine(PostRequest<AuthResponse>(ApiConfig.SEND_OTP, reqData, (res) =>
         {
             if (res.success)
@@ -88,6 +106,31 @@ public class AuthManager : MonoBehaviour
             else
             {
                 onError?.Invoke(string.IsNullOrEmpty(res.message) ? "Gửi OTP thất bại!" : res.message);
+            }
+        }, onError));
+    }
+
+    /// <summary>
+    /// Đặt lại mật khẩu mới bằng Email + Mã OTP (Quên mật khẩu), sau đó quay về màn Đăng nhập.
+    /// </summary>
+    public void ResetPasswordWithOtp(string email, string otp, string newPassword, string confirmPassword, Action<AuthResponse> onSuccess, Action<string> onError)
+    {
+        ResetPasswordOtpRequest reqData = new ResetPasswordOtpRequest
+        {
+            email = email,
+            otp = otp,
+            newPassword = newPassword,
+            confirmPassword = confirmPassword
+        };
+        StartCoroutine(PostRequest<AuthResponse>(ApiConfig.RESET_PASSWORD_OTP, reqData, (res) =>
+        {
+            if (res.success)
+            {
+                onSuccess?.Invoke(res);
+            }
+            else
+            {
+                onError?.Invoke(string.IsNullOrEmpty(res.message) ? "Đặt lại mật khẩu thất bại!" : res.message);
             }
         }, onError));
     }

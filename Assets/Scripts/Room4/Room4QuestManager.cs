@@ -23,6 +23,10 @@ namespace ProjectShrink.Room4
         public bool mission2CraftSpearDone = false;
         public bool mission3DefeatSpiderDone = false;
         public bool mission4BurnWebsDone = false;
+        private bool m1ForcedByWeb = false;
+        private bool m2ForcedByWeb = false;
+        private bool m3ForcedByWeb = false;
+        private bool m4ForcedByWeb = false;
 
         private int thornCount = 0;
         private int silkCount = 0;
@@ -69,6 +73,8 @@ namespace ProjectShrink.Room4
         public void ApplyWebQuestOverrides()
         {
             bool wholeMapForced = ProjectShrink.Quests.WebQuestSyncManager.IsQuestForceCompleted("QUEST_MAIN_MAP4");
+            bool canShowLiveToast = Time.timeSinceLevelLoad > 0.6f;
+
             if (ProjectShrink.Quests.WebQuestSyncManager.TryGetMissionOverride("MS_ROOM4_COLLECT_MATERIALS", out string t1, out int c1))
             {
                 if (c1 > 0) webMaterialsTargetTotal = Mathf.Clamp(c1, 1, 99);
@@ -81,10 +87,72 @@ namespace ProjectShrink.Room4
             if (ProjectShrink.Quests.WebQuestSyncManager.TryGetMissionOverride("MS_ROOM4_BURN_WEBS", out string t4, out _) && !string.IsNullOrEmpty(t4))
                 webBurnTitle = "4. " + t4;
 
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM4_COLLECT_MATERIALS")) mission1MaterialsDone = true;
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM4_CRAFT_SPEAR")) mission2CraftSpearDone = true;
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM4_DEFEAT_SPIDER")) mission3DefeatSpiderDone = true;
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM4_BURN_WEBS")) mission4BurnWebsDone = true;
+            bool f1 = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM4_COLLECT_MATERIALS");
+            if (f1)
+            {
+                bool newly = !mission1MaterialsDone;
+                m1ForcedByWeb = true;
+                mission1MaterialsDone = true;
+                if (newly && canShowLiveToast) { GameAudioManager.PlayMissionComplete(); ShowToast("✅ Hoàn thành nhiệm vụ 1: Đã đủ nguyên liệu Giáo Gai Độc!"); }
+            }
+            else if (m1ForcedByWeb) { m1ForcedByWeb = false; mission1MaterialsDone = false; }
+
+            bool f2 = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM4_CRAFT_SPEAR");
+            if (f2)
+            {
+                bool newly = !mission2CraftSpearDone;
+                m2ForcedByWeb = true;
+                mission1MaterialsDone = true;
+                mission2CraftSpearDone = true;
+                if (InventoryManager.Instance != null
+                    && !InventoryManager.Instance.HasItem("poison_thorn_spear", 1)
+                    && !InventoryManager.Instance.isSpearEquipped)
+                {
+                    InventoryManager.Instance.AddItemById("poison_thorn_spear", 1);
+                }
+                if (newly && canShowLiveToast) { GameAudioManager.PlayMissionComplete(); ShowToast("✅ Hoàn thành nhiệm vụ 2: Đã có Giáo Gai Độc! Hãy tiêu diệt Nhện Khổng Lồ!"); }
+            }
+            else if (m2ForcedByWeb) { m2ForcedByWeb = false; mission2CraftSpearDone = false; }
+
+            bool f3 = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM4_DEFEAT_SPIDER");
+            if (f3)
+            {
+                bool newly = !mission3DefeatSpiderDone;
+                m3ForcedByWeb = true;
+                mission3DefeatSpiderDone = true;
+                foreach (SpiderBossAI boss in FindObjectsByType<SpiderBossAI>(FindObjectsSortMode.None))
+                {
+                    if (boss != null) boss.gameObject.SetActive(false);
+                }
+                foreach (WebBarrier wb in FindObjectsByType<WebBarrier>(FindObjectsSortMode.None))
+                {
+                    if (wb != null) wb.ForceUnlockAfterBoss();
+                }
+                if (newly && canShowLiveToast) { GameAudioManager.PlayMissionComplete(); ShowToast("✅ Hoàn thành nhiệm vụ 3: Đã hạ Nhện Khổng Lồ! Kén nhện cuối phòng đã mở khóa!"); }
+            }
+            else if (m3ForcedByWeb)
+            {
+                m3ForcedByWeb = false;
+                mission3DefeatSpiderDone = false;
+                foreach (SpiderBossAI boss in FindObjectsByType<SpiderBossAI>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                {
+                    if (boss != null && boss.gameObject.scene == gameObject.scene) boss.gameObject.SetActive(true);
+                }
+            }
+
+            bool f4 = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM4_BURN_WEBS");
+            if (f4)
+            {
+                bool newly = !mission4BurnWebsDone;
+                m4ForcedByWeb = true;
+                mission4BurnWebsDone = true;
+                foreach (WebBarrier wb in FindObjectsByType<WebBarrier>(FindObjectsSortMode.None))
+                {
+                    if (wb != null) wb.ForceBurnImmediate();
+                }
+                if (newly && canShowLiveToast) { GameAudioManager.PlayMapVictory(); ShowToast("🏆 HOÀN THÀNH MAP 4! Kén nhện đã cháy rụi — Lối sang Map 5 đã mở!"); }
+            }
+            else if (m4ForcedByWeb) { m4ForcedByWeb = false; mission4BurnWebsDone = false; }
         }
 
         private void ReplaceRoom4PoisonThornModels()
@@ -192,7 +260,8 @@ namespace ProjectShrink.Room4
         private void ShowToast(string msg)
         {
             toastMessage = msg;
-            toastEndTime = Time.time + 5.0f;
+            toastEndTime = -10f;
+            ItemPickup.ShowToast(msg);
         }
 
         private void EnsureStyles()
@@ -237,74 +306,89 @@ namespace ProjectShrink.Room4
 
             int doneCount = (mission1MaterialsDone ? 1 : 0) + (mission2CraftSpearDone ? 1 : 0)
                           + (mission3DefeatSpiderDone ? 1 : 0) + (mission4BurnWebsDone ? 1 : 0);
+            int incompleteCount = 4 - doneCount;
 
-            if (showTracker)
+            if (incompleteCount > 0)
             {
-                float boxW = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
-                float boxH = 200f;
-                float boxX = vW - boxW - 12f;
-                float boxY = 10f;
-
-                ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(boxX, boxY, boxW, boxH), ProjectShrink.UI.GameHudTheme.AccentEmerald, 0.88f);
-
-                GUI.Label(new Rect(boxX + 10f, boxY + 6f, boxW - 50f, 20f), $"NHIỆM VỤ MAP 4 ({doneCount}/4)", ProjectShrink.UI.GameHudTheme.HeaderStyle);
-                if (GUI.Button(new Rect(boxX + boxW - 34f, boxY + 6f, 28f, 18f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                if (showTracker)
                 {
-                    showTracker = false;
+                    float contentH = (!mission1MaterialsDone ? 40f : 0f)
+                                   + (!mission2CraftSpearDone ? 30f : 0f)
+                                   + (!mission3DefeatSpiderDone ? 30f : 0f)
+                                   + (!mission4BurnWebsDone ? 30f : 0f);
+                    float boxW = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
+                    float boxH = 38f + contentH + 26f;
+                    float boxX = vW - boxW - 12f;
+                    float boxY = 10f;
+
+                    ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(boxX, boxY, boxW, boxH), ProjectShrink.UI.GameHudTheme.AccentEmerald, 0.88f);
+
+                    GUI.Label(new Rect(boxX + 10f, boxY + 6f, boxW - 50f, 20f), $"NHIỆM VỤ MAP 4 ({doneCount}/4)", ProjectShrink.UI.GameHudTheme.HeaderStyle);
+                    if (GUI.Button(new Rect(boxX + boxW - 34f, boxY + 6f, 28f, 18f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    {
+                        showTracker = false;
+                    }
+
+                    ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(boxX + 10f, boxY + 29f, boxW - 18f, 5f), doneCount / 4f, ProjectShrink.UI.GameHudTheme.AccentEmerald);
+
+                    float rowY = boxY + 38f;
+                    if (!mission1MaterialsDone)
+                    {
+                        string matDetail = webMaterialsTargetTotal == 5
+                            ? $"Gai ({Mathf.Min(thornCount, 2)}/2) • Tơ ({Mathf.Min(silkCount, 2)}/2) • Xương ({Mathf.Min(boneCount, 1)}/1)"
+                            : $"Đã thu ({Mathf.Min(thornCount + silkCount + boneCount, webMaterialsTargetTotal)}/{webMaterialsTargetTotal}) • Gai {thornCount} • Tơ {silkCount} • Xương {boneCount}";
+                        DrawMissionRow(
+                            boxX, rowY, boxW, 38f,
+                            false,
+                            true,
+                            $"{webMaterialsTitle}\n   {matDetail}"
+                        );
+                        rowY += 40f;
+                    }
+
+                    if (!mission2CraftSpearDone)
+                    {
+                        DrawMissionRow(
+                            boxX, rowY, boxW, 28f,
+                            false,
+                            mission1MaterialsDone,
+                            webCraftTitle
+                        );
+                        rowY += 30f;
+                    }
+
+                    if (!mission3DefeatSpiderDone)
+                    {
+                        DrawMissionRow(
+                            boxX, rowY, boxW, 28f,
+                            false,
+                            mission1MaterialsDone && mission2CraftSpearDone,
+                            webSpiderTitle
+                        );
+                        rowY += 30f;
+                    }
+
+                    if (!mission4BurnWebsDone)
+                    {
+                        DrawMissionRow(
+                            boxX, rowY, boxW, 28f,
+                            false,
+                            mission1MaterialsDone && mission2CraftSpearDone && mission3DefeatSpiderDone,
+                            webBurnTitle
+                        );
+                    }
+
+                    GUI.Label(new Rect(boxX + 10f, boxY + boxH - 22f, boxW - 18f, 18f), "[O] Ẩn/Hiện nhiệm vụ", ProjectShrink.UI.GameHudTheme.FooterStyle);
                 }
-
-                ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(boxX + 10f, boxY + 29f, boxW - 18f, 5f), doneCount / 4f, ProjectShrink.UI.GameHudTheme.AccentEmerald);
-
-                float rowY = boxY + 38f;
-                string matDetail = webMaterialsTargetTotal == 5
-                    ? $"Gai ({Mathf.Min(thornCount, 2)}/2) • Tơ ({Mathf.Min(silkCount, 2)}/2) • Xương ({Mathf.Min(boneCount, 1)}/1)"
-                    : $"Đã thu ({Mathf.Min(thornCount + silkCount + boneCount, webMaterialsTargetTotal)}/{webMaterialsTargetTotal}) • Gai {thornCount} • Tơ {silkCount} • Xương {boneCount}";
-                DrawMissionRow(
-                    boxX, rowY, boxW, 38f,
-                    mission1MaterialsDone,
-                    !mission1MaterialsDone,
-                    $"{webMaterialsTitle}\n   {matDetail}"
-                );
-                rowY += 40f;
-
-                DrawMissionRow(
-                    boxX, rowY, boxW, 28f,
-                    mission2CraftSpearDone,
-                    mission1MaterialsDone && !mission2CraftSpearDone,
-                    webCraftTitle
-                );
-                rowY += 30f;
-
-                DrawMissionRow(
-                    boxX, rowY, boxW, 28f,
-                    mission3DefeatSpiderDone,
-                    mission2CraftSpearDone && !mission3DefeatSpiderDone,
-                    webSpiderTitle
-                );
-                rowY += 30f;
-
-                DrawMissionRow(
-                    boxX, rowY, boxW, 28f,
-                    mission4BurnWebsDone,
-                    mission3DefeatSpiderDone && !mission4BurnWebsDone,
-                    webBurnTitle
-                );
-
-                GUI.Label(new Rect(boxX + 10f, boxY + boxH - 22f, boxW - 18f, 18f), "[O] Ẩn/Hiện nhiệm vụ", ProjectShrink.UI.GameHudTheme.FooterStyle);
-            }
-            else
-            {
-                Rect pill = new Rect(vW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, 10f, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
-                ProjectShrink.UI.GameHudTheme.DrawCard(pill, ProjectShrink.UI.GameHudTheme.AccentEmerald, 0.86f);
-                if (GUI.Button(pill, "📋 Nhiệm Vụ Map 4 [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                else
                 {
-                    showTracker = true;
+                    Rect pill = new Rect(vW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, 10f, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
+                    ProjectShrink.UI.GameHudTheme.DrawCard(pill, ProjectShrink.UI.GameHudTheme.AccentEmerald, 0.86f);
+                    if (GUI.Button(pill, $"📋 Nhiệm Vụ Map 4 ({incompleteCount}) [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    {
+                        showTracker = true;
+                    }
                 }
-            }
-
-            if (Time.time < toastEndTime && !string.IsNullOrEmpty(toastMessage))
-            {
-                ProjectShrink.UI.GameHudTheme.DrawTopToast(vW, toastMessage, ProjectShrink.UI.GameHudTheme.AccentAmber);
             }
 
             ProjectShrink.UI.GameHudTheme.EndScaledGui(prevMatrix);

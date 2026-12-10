@@ -851,6 +851,30 @@ public class EnemyAI : MonoBehaviour
         int dropCoinBonus = (enemyName != null && enemyName.Contains("Boss")) ? 40 : (species == EnemySpecies.Ant ? 10 : 15);
         ItemPickup.CreateCoinDrop(dropCoinBonus, new Vector3(basePos.x, basePos.y, basePos.z + 0.055f));
 
+        // Boss / quái chưa kịp nhận cấu hình (vd. bị loại khỏi Start) -> nạp lại cấu hình Admin ngay lúc chết
+        if (!hasServerDropConfig)
+        {
+            InventoryManager.ServerEnemyInfo lateCfg = FindServerConfig();
+            if (lateCfg != null)
+            {
+                hasServerDropConfig = true;
+                serverDropItemId = (lateCfg.dropItemId ?? "").Trim();
+                serverDropRate = lateCfg.dropRate;
+            }
+        }
+
+        // ƯU TIÊN: Vật phẩm rơi đúng theo Admin Web cấu hình (không rơi thêm đồ cứng khác)
+        if (hasServerDropConfig)
+        {
+            SpawnConfiguredDrop(basePos);
+
+            // Ngoại lệ duy nhất: Kiến cốt truyện Map 1 vẫn rơi nguyên liệu hướng dẫn chế Búa Đá (Đá, Gậy, Dây) để không kẹt tutorial
+            bool isMap1StoryAnt = isInSampleScene && species == EnemySpecies.Ant
+                && GetComponent<ProjectShrink.Enemies.QuestSpawnedEnemyTag>() == null
+                && !(enemyName != null && enemyName.Contains("Boss"));
+            if (!isMap1StoryAnt) return;
+        }
+
         float minX = 1.35f, maxX = 1.94f, minZ = -0.70f, maxZ = 1.84f;
         if (!isInSampleScene)
         {
@@ -949,6 +973,38 @@ public class EnemyAI : MonoBehaviour
         }
     }
 
+    private void SpawnConfiguredDrop(Vector3 basePos)
+    {
+        string title = string.IsNullOrEmpty(enemyName) ? "quái vật" : enemyName;
+        float chance = serverDropRate > 1f ? Mathf.Clamp01(serverDropRate / 100f) : Mathf.Clamp01(serverDropRate);
+
+        if (string.IsNullOrEmpty(serverDropItemId) || chance <= 0f)
+        {
+            ItemPickup.ShowToast($"⚔️ Đã hạ {title}!");
+            return;
+        }
+
+        if (UnityEngine.Random.value > chance)
+        {
+            ItemPickup.ShowToast($"⚔️ Đã hạ {title}! (Không rơi vật phẩm)");
+            return;
+        }
+
+        if (string.Equals(serverDropItemId, "health_syringe", System.StringComparison.OrdinalIgnoreCase))
+        {
+            SpawnDroppedSyringeAt(basePos);
+        }
+        else
+        {
+            ItemPickup.CreateWorldDropById(serverDropItemId, basePos);
+        }
+
+        string viName = serverDropItemId;
+        InventoryManager.GetItemDefinition(serverDropItemId, out string defName, out _, out _, out _);
+        if (!string.IsNullOrEmpty(defName)) viName = defName;
+        ItemPickup.ShowToast($"🎁 Đã hạ {title}! Rơi ra [{viName}]!");
+    }
+
     public void SpawnDroppedSyringeAt(Vector3 dropPos)
     {
         Quaternion dropRot = Quaternion.Euler(45f, 0f, 0f);
@@ -1018,9 +1074,21 @@ public class EnemyAI : MonoBehaviour
         animator.CrossFade(stateName, crossFade);
     }
 
+    // Cấu hình rơi đồ do Admin Web quy định (ưu tiên tuyệt đối hơn bảng rơi cứng trong code)
+    private bool hasServerDropConfig = false;
+    private string serverDropItemId = "";
+    private float serverDropRate = 1f;
+
     public virtual void ApplyServerConfig()
     {
-        if (InventoryManager.ServerEnemyCache == null) return;
+        InventoryManager.ServerEnemyInfo matched = FindServerConfig();
+        if (matched == null) return;
+        ApplyMatchedServerConfig(matched);
+    }
+
+    private InventoryManager.ServerEnemyInfo FindServerConfig()
+    {
+        if (InventoryManager.ServerEnemyCache == null) return null;
 
         string targetKey;
         string fallbackSub;
@@ -1083,8 +1151,17 @@ public class EnemyAI : MonoBehaviour
             }
         }
 
+        return matched;
+    }
+
+    private void ApplyMatchedServerConfig(InventoryManager.ServerEnemyInfo matched)
+    {
         if (matched != null)
         {
+            hasServerDropConfig = true;
+            serverDropItemId = (matched.dropItemId ?? "").Trim();
+            serverDropRate = matched.dropRate;
+
             if (matched.hp > 0f)
             {
                 float oldMax = maxHealth;

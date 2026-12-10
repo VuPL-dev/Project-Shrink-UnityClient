@@ -69,37 +69,93 @@ namespace ProjectShrink.Room5
         }
 
         private int guardsTargetOverride = -1;
+        private bool m1ForcedByWeb = false;
+        private bool m2ForcedByWeb = false;
+        private bool m3ForcedByWeb = false;
+        private bool m4ForcedByWeb = false;
 
         private void ApplyWebQuestOverrides()
         {
             bool wholeMapForced = ProjectShrink.Quests.WebQuestSyncManager.IsQuestForceCompleted("QUEST_MAIN_MAP5");
+            bool canShowLiveToast = Time.timeSinceLevelLoad > 0.6f;
+
             if (ProjectShrink.Quests.WebQuestSyncManager.TryGetMissionOverride("MS_ROOM5_CLEAR_GUARDS", out _, out int count) && count > 0)
             {
                 guardsTargetOverride = count;
             }
 
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM5_DISABLE_LASER_1"))
+            bool f1 = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM5_DISABLE_LASER_1");
+            if (f1)
             {
+                m1ForcedByWeb = true;
                 if (!mission1Laser1Done) NotifyLaser1Disabled();
             }
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM5_CRAFT_HEAL"))
+            else if (m1ForcedByWeb)
             {
+                m1ForcedByWeb = false;
+                mission1Laser1Done = false;
+            }
+
+            bool f2 = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM5_CRAFT_HEAL");
+            if (f2)
+            {
+                bool newly = !mission2HealReadyDone;
+                m2ForcedByWeb = true;
                 mission2HealReadyDone = true;
+                pickedSyringesInM2 = 1;
+                for (int i = 0; i < mission2Syringes.Count; i++)
+                {
+                    if (mission2Syringes[i] != null) mission2Syringes[i].SetActive(false);
+                }
                 SpawnMission3Guards();
+                if (newly && canShowLiveToast)
+                {
+                    GameAudioManager.PlayMissionComplete();
+                    ShowToast("✅ Hoàn thành nhiệm vụ 2: Đã thu thập Ống Tiêm!");
+                }
             }
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM5_CLEAR_GUARDS"))
+            else if (m2ForcedByWeb)
             {
+                m2ForcedByWeb = false;
+                mission2HealReadyDone = false;
+                pickedSyringesInM2 = 0;
+            }
+
+            bool f3 = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM5_CLEAR_GUARDS");
+            if (f3)
+            {
+                bool newly = !mission3GuardsDone;
+                m3ForcedByWeb = true;
                 mission3GuardsDone = true;
+                SetGuardsActive(false);
+                if (newly && canShowLiveToast)
+                {
+                    GameAudioManager.PlayMissionComplete();
+                    ShowToast("✅ Hoàn thành nhiệm vụ 3: Đã hạ sạch quái bảo vệ! Trạm trung tâm đã mở khóa!");
+                }
             }
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM5_OVERRIDE_SECURITY"))
+            else if (m3ForcedByWeb)
             {
+                m3ForcedByWeb = false;
+                mission3GuardsDone = false;
+                SetGuardsActive(true);
+            }
+
+            bool f4 = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted("MS_ROOM5_OVERRIDE_SECURITY");
+            if (f4)
+            {
+                m4ForcedByWeb = true;
                 if (!mission4OverrideDone) NotifyMainSecurityOverridden();
+            }
+            else if (m4ForcedByWeb)
+            {
+                m4ForcedByWeb = false;
+                mission4OverrideDone = false;
             }
         }
 
         private void Start()
         {
-            ApplyWebQuestOverrides();
             obstacleBlocker = GetComponent<Room5ObstacleBlocker>();
             if (obstacleBlocker == null)
             {
@@ -115,7 +171,12 @@ namespace ProjectShrink.Room5
             SetGuardsActive(true);
             mission3GuardsSpawned = true;
 
-            ShowToast("MAP 5: PHÒNG AN NINH — Hãy hoàn thành Nhiệm vụ 1: Chỉnh 3 tần số tắt Laser tầng 1!");
+            ApplyWebQuestOverrides();
+
+            if (!mission4OverrideDone)
+            {
+                ShowToast("MAP 5: PHÒNG AN NINH — Hãy hoàn thành Nhiệm vụ 1: Chỉnh 3 tần số tắt Laser tầng 1!");
+            }
         }
 
         private void CacheAndHideMission2Syringes()
@@ -420,7 +481,8 @@ namespace ProjectShrink.Room5
         private void ShowToast(string msg)
         {
             toastMessage = msg;
-            toastEndTime = Time.time + 5.5f;
+            toastEndTime = -10f;
+            ItemPickup.ShowToast(msg);
         }
 
         private void EnsureStyles()
@@ -449,63 +511,78 @@ namespace ProjectShrink.Room5
 
             int doneCount = (mission1Laser1Done ? 1 : 0) + (mission2HealReadyDone ? 1 : 0)
                           + (mission3GuardsDone ? 1 : 0) + (mission4OverrideDone ? 1 : 0);
+            int incompleteCount = 4 - doneCount;
 
-            if (showTracker)
+            if (incompleteCount > 0)
             {
-                float boxW = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
-                float boxH = 210f;
-                float boxX = vW - boxW - 12f;
-                float boxY = 10f;
-
-                ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(boxX, boxY, boxW, boxH), ProjectShrink.UI.GameHudTheme.AccentCyan, 0.88f);
-
-                GUI.Label(new Rect(boxX + 10f, boxY + 6f, boxW - 50f, 20f), $"NHIỆM VỤ MAP 5 ({doneCount}/4)", ProjectShrink.UI.GameHudTheme.HeaderStyle);
-                if (GUI.Button(new Rect(boxX + boxW - 34f, boxY + 6f, 28f, 18f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                if (showTracker)
                 {
-                    showTracker = false;
+                    float contentH = (!mission1Laser1Done ? 32f : 0f)
+                                   + (!mission2HealReadyDone ? 32f : 0f)
+                                   + (!mission3GuardsDone ? 40f : 0f)
+                                   + (!mission4OverrideDone ? 32f : 0f);
+                    float boxW = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
+                    float boxH = 38f + contentH + 24f;
+                    float boxX = vW - boxW - 12f;
+                    float boxY = 10f;
+
+                    ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(boxX, boxY, boxW, boxH), ProjectShrink.UI.GameHudTheme.AccentCyan, 0.88f);
+
+                    GUI.Label(new Rect(boxX + 10f, boxY + 6f, boxW - 50f, 20f), $"NHIỆM VỤ MAP 5 ({doneCount}/4)", ProjectShrink.UI.GameHudTheme.HeaderStyle);
+                    if (GUI.Button(new Rect(boxX + boxW - 34f, boxY + 6f, 28f, 18f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    {
+                        showTracker = false;
+                    }
+
+                    ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(boxX + 10f, boxY + 29f, boxW - 18f, 5f), doneCount / 4f, ProjectShrink.UI.GameHudTheme.AccentEmerald);
+
+                    float rowY = boxY + 38f;
+                    if (!mission1Laser1Done)
+                    {
+                        DrawMissionRow(boxX, rowY, boxW, 30f, false, true,
+                            "1. Tắt Laser tầng 1 (Chỉnh 3 tần số [E])");
+                        rowY += 32f;
+                    }
+
+                    if (!mission2HealReadyDone)
+                    {
+                        string m2Text = mission1Laser1Done
+                            ? $"2. Tìm & nhặt Ống Tiêm ngẫu nhiên ({Mathf.Min(pickedSyringesInM2, 1)}/1)"
+                            : "2. [Chờ xong NV 1] Tìm vật tư y tế";
+                        DrawMissionRow(boxX, rowY, boxW, 30f, false, mission1Laser1Done, m2Text);
+                        rowY += 32f;
+                    }
+
+                    if (!mission3GuardsDone)
+                    {
+                        int antTotal = Mathf.Max(3, antGuards.Count);
+                        int beetleTotal = Mathf.Max(2, beetleGuards.Count);
+                        string m3Text = (mission1Laser1Done && mission2HealReadyDone)
+                            ? $"3. Hạ côn trùng tuần tra trạm chính\n   Ant ({antsKilled}/{antTotal}) • Beetle ({beetlesKilled}/{beetleTotal})"
+                            : "3. [Chờ xong NV 2] Hạ 3 Ant + 2 Beetle";
+                        DrawMissionRow(boxX, rowY, boxW, 38f, false, mission1Laser1Done && mission2HealReadyDone, m3Text);
+                        rowY += 40f;
+                    }
+
+                    if (!mission4OverrideDone)
+                    {
+                        string m4Text = (mission1Laser1Done && mission2HealReadyDone && mission3GuardsDone)
+                            ? "4. Hack trạm trung tâm (Ma trận 3x3 [E])"
+                            : "4. [Chờ giết hết quái] Hack trạm chính";
+                        DrawMissionRow(boxX, rowY, boxW, 30f, false, mission1Laser1Done && mission2HealReadyDone && mission3GuardsDone, m4Text);
+                    }
+
+                    GUI.Label(new Rect(boxX + 10f, boxY + boxH - 22f, boxW - 18f, 18f), "[O] Ẩn/Hiện nhiệm vụ", ProjectShrink.UI.GameHudTheme.FooterStyle);
                 }
-
-                ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(boxX + 10f, boxY + 29f, boxW - 18f, 5f), doneCount / 4f, ProjectShrink.UI.GameHudTheme.AccentEmerald);
-
-                float rowY = boxY + 38f;
-                DrawMissionRow(boxX, rowY, boxW, 30f, mission1Laser1Done, !mission1Laser1Done,
-                    "1. Tắt Laser tầng 1 (Chỉnh 3 tần số [E])");
-                rowY += 32f;
-
-                string m2Text = mission1Laser1Done
-                    ? $"2. Tìm & nhặt Ống Tiêm ngẫu nhiên ({Mathf.Min(pickedSyringesInM2, 1)}/1)"
-                    : "2. [Chờ xong NV 1] Tìm vật tư y tế";
-                DrawMissionRow(boxX, rowY, boxW, 30f, mission2HealReadyDone, mission1Laser1Done && !mission2HealReadyDone, m2Text);
-                rowY += 32f;
-
-                int antTotal = Mathf.Max(3, antGuards.Count);
-                int beetleTotal = Mathf.Max(2, beetleGuards.Count);
-                string m3Text = mission2HealReadyDone
-                    ? $"3. Hạ côn trùng tuần tra trạm chính\n   Ant ({antsKilled}/{antTotal}) • Beetle ({beetlesKilled}/{beetleTotal})"
-                    : "3. [Chờ xong NV 2] Hạ 3 Ant + 2 Beetle";
-                DrawMissionRow(boxX, rowY, boxW, 38f, mission3GuardsDone, mission2HealReadyDone && !mission3GuardsDone, m3Text);
-                rowY += 40f;
-
-                string m4Text = mission3GuardsDone
-                    ? "4. Hack trạm trung tâm (Ma trận 3x3 [E])"
-                    : "4. [Chờ giết hết quái] Hack trạm chính";
-                DrawMissionRow(boxX, rowY, boxW, 30f, mission4OverrideDone, mission3GuardsDone && !mission4OverrideDone, m4Text);
-
-                GUI.Label(new Rect(boxX + 10f, boxY + boxH - 22f, boxW - 18f, 18f), "[O] Ẩn/Hiện nhiệm vụ", ProjectShrink.UI.GameHudTheme.FooterStyle);
-            }
-            else
-            {
-                Rect pill = new Rect(vW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, 10f, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
-                ProjectShrink.UI.GameHudTheme.DrawCard(pill, ProjectShrink.UI.GameHudTheme.AccentCyan, 0.86f);
-                if (GUI.Button(pill, "📋 Nhiệm Vụ Map 5 [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                else
                 {
-                    showTracker = true;
+                    Rect pill = new Rect(vW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, 10f, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
+                    ProjectShrink.UI.GameHudTheme.DrawCard(pill, ProjectShrink.UI.GameHudTheme.AccentCyan, 0.86f);
+                    if (GUI.Button(pill, $"📋 Nhiệm Vụ Map 5 ({incompleteCount}) [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+                    {
+                        showTracker = true;
+                    }
                 }
-            }
-
-            if (Time.time < toastEndTime && !string.IsNullOrEmpty(toastMessage))
-            {
-                ProjectShrink.UI.GameHudTheme.DrawTopToast(vW, toastMessage, ProjectShrink.UI.GameHudTheme.AccentCyan);
             }
 
             ProjectShrink.UI.GameHudTheme.EndScaledGui(prevMatrix);

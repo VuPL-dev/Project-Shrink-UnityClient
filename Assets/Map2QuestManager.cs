@@ -31,6 +31,7 @@ public class Map2QuestManager : MonoBehaviour
         public int currentCount;
         public int targetCount;
         public bool isCompleted;
+        public bool forcedByWeb;
     }
 
     [Header("Thông Tin Quest Map 2 (ROOM_02_VENTILATION)")]
@@ -207,6 +208,8 @@ public class Map2QuestManager : MonoBehaviour
     {
         if (missions == null) return;
         bool wholeMapForced = ProjectShrink.Quests.WebQuestSyncManager.IsQuestForceCompleted("QUEST_MAIN_MAP2");
+        bool canShowLiveToast = Time.timeSinceLevelLoad > 0.6f;
+
         foreach (var m in missions)
         {
             if (m == null || string.IsNullOrEmpty(m.missionKey)) continue;
@@ -217,15 +220,78 @@ public class Map2QuestManager : MonoBehaviour
                 if (!string.IsNullOrEmpty(webTitle))
                     m.title = webTitle;
             }
-            if (wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted(m.missionKey))
+
+            bool isForced = wholeMapForced || ProjectShrink.Quests.WebQuestSyncManager.IsMissionForceCompleted(m.missionKey);
+            if (isForced)
             {
+                bool newlyCompleted = !m.isCompleted;
+                m.forcedByWeb = true;
                 m.currentCount = m.targetCount;
                 m.isCompleted = true;
+
+                if (m.missionKey == "MS_ROOM2_CRAFT_TORCH")
+                {
+                    if (InventoryManager.Instance != null
+                        && !InventoryManager.Instance.HasItem("torch", 1)
+                        && !InventoryManager.Instance.isTorchEquipped)
+                    {
+                        InventoryManager.Instance.AddItemById("torch", 1);
+                    }
+                }
+                else if (m.missionKey == "MS_ROOM2_CLEAR_BEETLES")
+                {
+                    for (int b = 0; b < trackedMap2Beetles.Count; b++)
+                    {
+                        if (trackedMap2Beetles[b] != null) trackedMap2Beetles[b].gameObject.SetActive(false);
+                    }
+                }
+                else if (m.missionKey == "MS_ROOM2_STOP_FAN")
+                {
+                    if (FanHazard.Instance != null && !FanHazard.Instance.IsStopped)
+                    {
+                        FanHazard.Instance.StopFan();
+                    }
+                    if (exitDoorStatusLed != null && doorUnlockedMat != null)
+                        exitDoorStatusLed.sharedMaterial = doorUnlockedMat;
+                    if (exitDoorLight != null)
+                    {
+                        exitDoorLight.color = new Color(0.20f, 1f, 0.48f);
+                        exitDoorLight.intensity = 1.35f;
+                    }
+                }
+                else if (m.missionKey == "MS_ROOM2_ESCAPE_VENT")
+                {
+                    isQuestCompleted = true;
+                }
+
+                if (newlyCompleted && canShowLiveToast)
+                {
+                    GameAudioManager.PlayMissionComplete();
+                    ItemPickup.ShowToast($"✅ Hoàn thành nhiệm vụ: {m.title}!");
+                }
+            }
+            else if (m.forcedByWeb)
+            {
+                m.forcedByWeb = false;
+                m.isCompleted = false;
+                m.currentCount = 0;
+                isQuestCompleted = false;
             }
         }
-        if (wholeMapForced && exitDoorStatusLed != null && doorUnlockedMat != null)
+
+        bool allDone = missions.Count > 0;
+        for (int i = 0; i < missions.Count; i++)
         {
-            exitDoorStatusLed.sharedMaterial = doorUnlockedMat;
+            if (!missions[i].isCompleted) { allDone = false; break; }
+        }
+
+        if (wholeMapForced || allDone)
+        {
+            isQuestCompleted = true;
+            if (FanHazard.Instance != null && !FanHazard.Instance.IsStopped)
+                FanHazard.Instance.StopFan();
+            if (exitDoorStatusLed != null && doorUnlockedMat != null)
+                exitDoorStatusLed.sharedMaterial = doorUnlockedMat;
         }
     }
 
@@ -699,6 +765,16 @@ public class Map2QuestManager : MonoBehaviour
 
     private void DrawQuestTrackerHud(float vW, float vH)
     {
+        int completedCount = 0;
+        for (int i = 0; i < missions.Count; i++)
+        {
+            if (missions[i].isCompleted) completedCount++;
+        }
+        int incompleteCount = missions.Count - completedCount;
+
+        // Tự động ẩn bảng nhiệm vụ khi đã hoàn thành toàn bộ nhiệm vụ Map 2
+        if (incompleteCount <= 0 || isQuestCompleted) return;
+
         float w = ProjectShrink.UI.GameHudTheme.QuestPanelWidth;
         float x = vW - w - 12f;
         float y = 10f;
@@ -707,30 +783,24 @@ public class Map2QuestManager : MonoBehaviour
         {
             Rect pill = new Rect(vW - ProjectShrink.UI.GameHudTheme.QuestPillWidth - 12f, y, ProjectShrink.UI.GameHudTheme.QuestPillWidth, ProjectShrink.UI.GameHudTheme.QuestPillHeight);
             ProjectShrink.UI.GameHudTheme.DrawCard(pill, ProjectShrink.UI.GameHudTheme.AccentCyan, 0.86f);
-            if (GUI.Button(pill, "📋 Nhiệm Vụ Map 2 [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
+            if (GUI.Button(pill, $"📋 Nhiệm Vụ Map 2 ({incompleteCount}) [O]", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
             {
                 showHudTracker = true;
             }
             return;
         }
 
-        int completedCount = 0;
-        for (int i = 0; i < missions.Count; i++)
-        {
-            if (missions[i].isCompleted) completedCount++;
-        }
-
-        float h = 198f;
+        float h = 44f + incompleteCount * 29f + 38f;
 
         ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(x, y, w, h), ProjectShrink.UI.GameHudTheme.AccentCyan, 0.88f);
 
-        GUI.Label(new Rect(x + 10f, y + 6f, w - 50f, 20f), $"NHIỆM VỤ MAP 2 ({completedCount}/4)", ProjectShrink.UI.GameHudTheme.HeaderStyle);
+        GUI.Label(new Rect(x + 10f, y + 6f, w - 50f, 20f), $"NHIỆM VỤ MAP 2 ({completedCount}/{missions.Count})", ProjectShrink.UI.GameHudTheme.HeaderStyle);
         if (GUI.Button(new Rect(x + w - 34f, y + 6f, 28f, 18f), "—", ProjectShrink.UI.GameHudTheme.PillBtnStyle))
         {
             showHudTracker = false;
         }
 
-        ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(x + 10f, y + 29f, w - 18f, 5f), completedCount / 4f, ProjectShrink.UI.GameHudTheme.AccentEmerald);
+        ProjectShrink.UI.GameHudTheme.DrawProgressBar(new Rect(x + 10f, y + 29f, w - 18f, 5f), (float)completedCount / Mathf.Max(1, missions.Count), ProjectShrink.UI.GameHudTheme.AccentEmerald);
 
         MissionEntry currentActive = GetCurrentActiveMission();
         float rowY = y + 39f;
@@ -739,9 +809,10 @@ public class Map2QuestManager : MonoBehaviour
         for (int i = 0; i < missions.Count; i++)
         {
             MissionEntry m = missions[i];
+            if (m.isCompleted) continue; // Tự động ẩn nhiệm vụ đã hoàn thành
+
             bool isCurrent = (currentActive == m);
 
-            // Làm nổi bật dòng nhiệm vụ đang thực hiện
             if (isCurrent)
             {
                 GUI.color = new Color(1f, 0.85f, 0.25f, 0.16f);
@@ -749,17 +820,9 @@ public class Map2QuestManager : MonoBehaviour
                 GUI.color = Color.white;
             }
 
-            string icon = m.isCompleted
-                ? "<color=#52ff88>✔</color>"
-                : (isCurrent ? "<color=#ffe055>▶</color>" : "<color=#778ca3>•</color>");
-
-            string textCol = m.isCompleted
-                ? "#7bed9f"
-                : (isCurrent ? "#ffffff" : "#95afc0");
-
-            string countCol = m.isCompleted
-                ? "#52ff88"
-                : (isCurrent ? "#ffe055" : "#778ca3");
+            string icon = isCurrent ? "<color=#ffe055>▶</color>" : "<color=#778ca3>•</color>";
+            string textCol = isCurrent ? "#ffffff" : "#95afc0";
+            string countCol = isCurrent ? "#ffe055" : "#778ca3";
 
             GUI.Label(
                 new Rect(x + 12f, rowY, w - 68f, rowH),
@@ -782,10 +845,7 @@ public class Map2QuestManager : MonoBehaviour
         GUI.DrawTexture(hintRect, Texture2D.whiteTexture);
         GUI.color = Color.white;
 
-        string shortHint = isQuestCompleted
-            ? "<color=#52ff88>🏆 Đã hoàn thành tất cả nhiệm vụ!</color>"
-            : (currentActive != null ? $"👉 {currentActive.detailText}" : "");
-
+        string shortHint = currentActive != null ? $"👉 {currentActive.detailText}" : "";
         GUI.Label(hintRect, shortHint, hintBoxStyle);
     }
 

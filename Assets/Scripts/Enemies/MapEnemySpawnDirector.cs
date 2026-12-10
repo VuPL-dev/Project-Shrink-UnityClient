@@ -13,8 +13,74 @@ namespace ProjectShrink.Enemies
     /// - Luôn khởi tạo từ Asset 3D thật (Prefab / FBX kèm Animator & Texture gốc theo loài), TUYỆT ĐỐI KHÔNG dùng khối Capsule ("viên nhộng").
     /// - Giữ nguyên ràng buộc nhiệm vụ đối với Quái Boss (Boss Map 1, SpiderBoss Map 4, FinalBoss Map 7): không tự bù (auto top-up) Boss khi chưa tới nhiệm vụ mở khóa.
     /// </summary>
+    /// <summary>
+    /// Đánh dấu quái được tự động triệu hồi từ Điểm Spawn cố định theo Nhiệm vụ Web.
+    /// </summary>
+    public class QuestSpawnedEnemyTag : MonoBehaviour
+    {
+        public string questKey;
+        public string stepKey;
+        public string speciesNorm;
+        public string spawnerId;
+    }
+
     public class MapEnemySpawnDirector : MonoBehaviour
     {
+        [Serializable]
+        public class FixedMapSpawnerPoint
+        {
+            public string id;
+            public int mapIndex;
+            public string label;
+            public Vector3 position;
+
+            public FixedMapSpawnerPoint(string id, int mapIndex, string label, float x, float y, float z)
+            {
+                this.id = id;
+                this.mapIndex = mapIndex;
+                this.label = label;
+                this.position = new Vector3(x, y, z);
+            }
+        }
+
+        // 21 Điểm / Ổ Spawn Quái cố định trên 7 Map (kiểu Mob Spawner của Minecraft — đồng bộ 1:1 với AdminWeb)
+        private static readonly FixedMapSpawnerPoint[] s_fixedMapSpawners = new FixedMapSpawnerPoint[]
+        {
+            // Map 1: Phòng Mổ Phẫu Thuật (SampleScene)
+            new FixedMapSpawnerPoint("M1_SP1", 1, "Ổ Spawn #1 (Khu Bàn Mổ Trung Tâm)", 1.55f, 0.05f, 0.45f),
+            new FixedMapSpawnerPoint("M1_SP2", 1, "Ổ Spawn #2 (Góc Kệ Dụng Cụ Đông)", 1.78f, 0.05f, 0.10f),
+            new FixedMapSpawnerPoint("M1_SP3", 1, "Ổ Spawn #3 (Hành Lang Gần Ống Gió)", 1.58f, 0.05f, 1.05f),
+
+            // Map 2: Hệ Thống Ống Thông Gió (room2)
+            new FixedMapSpawnerPoint("M2_SP1", 2, "Ổ Spawn #1 (Đoạn Ống Gió Đầu)", 1.65f, 0.05f, 0.45f),
+            new FixedMapSpawnerPoint("M2_SP2", 2, "Ổ Spawn #2 (Ngã Ba Ống Gió Giữa)", 1.65f, 0.05f, 1.05f),
+            new FixedMapSpawnerPoint("M2_SP3", 2, "Ổ Spawn #3 (Hành Lang Trước Quạt Gió)", 1.65f, 0.05f, 1.65f),
+
+            // Map 3: Kho Lưu Trữ Hóa Chất (rom3 / room3)
+            new FixedMapSpawnerPoint("M3_SP1", 3, "Ổ Spawn #1 (Sàn Kho Lối Vào)", -14.35f, 0.00f, 3.15f),
+            new FixedMapSpawnerPoint("M3_SP2", 3, "Ổ Spawn #2 (Giữa Dãy Kệ Sắt)", -13.75f, 0.00f, 2.95f),
+            new FixedMapSpawnerPoint("M3_SP3", 3, "Ổ Spawn #3 (Khu Bàn Máy Gần Cổng)", -13.25f, 0.00f, 2.50f),
+
+            // Map 4: Khu Sinh Học & Tổ Nhện (Room4_Security)
+            new FixedMapSpawnerPoint("M4_SP1", 4, "Ổ Spawn #1 (Hành Lang Đầu Tổ Nhện)", -0.48f, 0.05f, 0.10f),
+            new FixedMapSpawnerPoint("M4_SP2", 4, "Ổ Spawn #2 (Sảnh Nuôi Cấy Trung Tâm)", -0.15f, 0.05f, 0.12f),
+            new FixedMapSpawnerPoint("M4_SP3", 4, "Ổ Spawn #3 (Góc Kén Sinh Học)", 0.18f, 0.05f, 0.08f),
+
+            // Map 5: Hành Lang An Ninh Laser (Map5)
+            new FixedMapSpawnerPoint("M5_SP1", 5, "Ổ Spawn #1 (Khu An Ninh Tầng 1)", -0.32f, 0.08f, 0.05f),
+            new FixedMapSpawnerPoint("M5_SP2", 5, "Ổ Spawn #2 (Sảnh Giữa Hành Lang Laser)", 0.05f, 0.08f, 0.05f),
+            new FixedMapSpawnerPoint("M5_SP3", 5, "Ổ Spawn #3 (Trước Trạm Điều Khiển Chính)", 0.35f, 0.08f, 0.05f),
+
+            // Map 6: Phòng Nghiên Cứu Huyết Thanh (Map6)
+            new FixedMapSpawnerPoint("M6_SP1", 6, "Ổ Spawn #1 (Dãy Thùng Phía Bắc)", -0.92f, 0.01f, -8.50f),
+            new FixedMapSpawnerPoint("M6_SP2", 6, "Ổ Spawn #2 (Khu Máy Ly Tâm Trung Tâm)", -0.90f, 0.01f, -8.28f),
+            new FixedMapSpawnerPoint("M6_SP3", 6, "Ổ Spawn #3 (Gần Cổng Lõi Phản Ứng)", -0.92f, 0.01f, -8.12f),
+
+            // Map 7: Phòng Lõi Trung Tâm (room7)
+            new FixedMapSpawnerPoint("M7_SP1", 7, "Ổ Spawn #1 (Sảnh Trước Máy Phục Hồi)", 2.80f, 0.04f, 0.70f),
+            new FixedMapSpawnerPoint("M7_SP2", 7, "Ổ Spawn #2 (Khu Trạm Năng Lượng Alpha)", 2.35f, 0.04f, 1.28f),
+            new FixedMapSpawnerPoint("M7_SP3", 7, "Ổ Spawn #3 (Khu Trạm Năng Lượng Beta)", 4.85f, 0.04f, 1.25f),
+        };
         [Serializable]
         public class MapCountEntry
         {
@@ -269,13 +335,263 @@ namespace ProjectShrink.Enemies
             }
         }
 
+        private static List<FixedMapSpawnerPoint> GetSpawnersForMap(int mapIndex)
+        {
+            List<FixedMapSpawnerPoint> list = new List<FixedMapSpawnerPoint>(3);
+            for (int i = 0; i < s_fixedMapSpawners.Length; i++)
+            {
+                if (s_fixedMapSpawners[i].mapIndex == mapIndex)
+                {
+                    list.Add(s_fixedMapSpawners[i]);
+                }
+            }
+            return list;
+        }
+
+        private static FixedMapSpawnerPoint ResolveSpawnerPoint(int mapIndex, string spawnerId, int cycleIndex)
+        {
+            if (!string.IsNullOrWhiteSpace(spawnerId) && !string.Equals(spawnerId.Trim(), "AUTO", StringComparison.OrdinalIgnoreCase))
+            {
+                string clean = spawnerId.Trim();
+                for (int i = 0; i < s_fixedMapSpawners.Length; i++)
+                {
+                    if (s_fixedMapSpawners[i].mapIndex == mapIndex &&
+                        string.Equals(s_fixedMapSpawners[i].id, clean, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return s_fixedMapSpawners[i];
+                    }
+                }
+            }
+
+            List<FixedMapSpawnerPoint> mapList = GetSpawnersForMap(mapIndex);
+            if (mapList.Count > 0)
+            {
+                return mapList[Mathf.Abs(cycleIndex) % mapList.Count];
+            }
+            return null;
+        }
+
+        private static Vector3 SnapSpawnPositionToFloor(Vector3 rawPos, float fallbackGroundY, PlayerController pc)
+        {
+            Vector3 pos = rawPos;
+            if (pc != null && pc.limitToRoom)
+            {
+                if (pc.maxX > pc.minX + 0.20f) pos.x = Mathf.Clamp(pos.x, pc.minX + 0.10f, pc.maxX - 0.10f);
+                if (pc.maxZ > pc.minZ + 0.20f) pos.z = Mathf.Clamp(pos.z, pc.minZ + 0.10f, pc.maxZ - 0.10f);
+            }
+
+            Vector3 rayOrigin = new Vector3(pos.x, Mathf.Max(pos.y, fallbackGroundY) + 0.35f, pos.z);
+            RaycastHit[] hits = Physics.RaycastAll(rayOrigin, Vector3.down, 0.90f);
+            float bestY = float.MinValue;
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Collider col = hits[i].collider;
+                if (col == null || col.isTrigger) continue;
+                if (col.GetComponentInParent<PlayerController>() != null || col.GetComponentInParent<EnemyAI>() != null) continue;
+                if (hits[i].point.y > bestY)
+                {
+                    bestY = hits[i].point.y;
+                }
+            }
+
+            pos.y = bestY > float.MinValue * 0.5f ? bestY : fallbackGroundY;
+            return pos;
+        }
+
+        private static void EnsureFixedSpawnerVisualPad(FixedMapSpawnerPoint sp, Vector3 floorPos, float scaleMul)
+        {
+            if (sp == null) return;
+            string padName = $"QuestMobSpawner_{sp.id}";
+            if (GameObject.Find(padName) != null) return;
+
+            GameObject root = new GameObject(padName);
+            root.transform.position = new Vector3(floorPos.x, floorPos.y + 0.003f, floorPos.z);
+            root.transform.localScale = Vector3.one * Mathf.Clamp(scaleMul, 0.8f, 3.2f);
+
+            Material outerRingMat = ItemModelFactory.MakeMat(new Color(0.10f, 0.72f, 0.54f), 0.55f, 0.35f);
+            Material corePadMat = ItemModelFactory.MakeMat(new Color(0.07f, 0.12f, 0.18f), 0.65f, 0.05f);
+            Material runeMat = ItemModelFactory.MakeMat(new Color(0.96f, 0.52f, 0.14f), 0.50f, 0.48f);
+
+            CreatePart(PrimitiveType.Cylinder, "SpawnerOuterRing", root.transform, Vector3.zero, Vector3.zero, new Vector3(0.18f, 0.0025f, 0.18f), outerRingMat);
+            CreatePart(PrimitiveType.Cylinder, "SpawnerInnerPlate", root.transform, new Vector3(0f, 0.001f, 0f), Vector3.zero, new Vector3(0.14f, 0.0028f, 0.14f), corePadMat);
+            CreatePart(PrimitiveType.Sphere, "SpawnerBioCore", root.transform, new Vector3(0f, 0.008f, 0f), Vector3.zero, new Vector3(0.032f, 0.014f, 0.032f), runeMat);
+        }
+
+        /// <summary>
+        /// Tự động triệu hồi đúng chủng loại & số lượng quái còn thiếu cho Bước nhiệm vụ Đánh Quái tại Điểm Spawn cố định trên Map.
+        /// Không bao giờ nhân đôi quái mỗi chu kỳ đồng bộ và tự động bù đúng số lượng nếu người chơi chuyển Map quay lại hoặc Admin tăng mục tiêu.
+        /// </summary>
+        public static int SyncQuestStepMonsterSpawns(
+            string questKey,
+            string stepKey,
+            string enemyId,
+            int targetTotalCount,
+            int currentKilledCount,
+            int targetMapIndex,
+            string spawnerId,
+            ref int totalSpawnedSoFar,
+            ref string lastSpawnedSpecies,
+            ref int lastSpawnedMapIndex,
+            bool showToast,
+            string questTitle,
+            int stepNumber = 1,
+            int totalSteps = 1)
+        {
+            if (string.IsNullOrWhiteSpace(questKey) || string.IsNullOrWhiteSpace(stepKey)) return 0;
+
+            int activeMap = GetCurrentMapIndex();
+            if (targetMapIndex > 0 && targetMapIndex != activeMap)
+            {
+                return 0;
+            }
+
+            string norm = NormalizeEnemyId(enemyId);
+
+            // Nếu người chơi vừa chuyển sang Map này, khôi phục bộ đếm để số quái còn lại (chưa giết) xuất hiện tại Ổ Spawn của Map
+            if (lastSpawnedMapIndex != activeMap)
+            {
+                lastSpawnedMapIndex = activeMap;
+                totalSpawnedSoFar = Mathf.Clamp(currentKilledCount, 0, targetTotalCount);
+            }
+
+            // Nếu Admin đổi chủng loại quái của bước nhiệm vụ trên Web -> thu hồi quái cũ và spawn chủng loại mới
+            if (!string.IsNullOrEmpty(lastSpawnedSpecies) && !string.Equals(lastSpawnedSpecies, norm, StringComparison.OrdinalIgnoreCase))
+            {
+                CleanupQuestSpawnedMonsters(questKey, stepKey);
+                totalSpawnedSoFar = Mathf.Clamp(currentKilledCount, 0, targetTotalCount);
+            }
+            lastSpawnedSpecies = norm;
+
+            // Đếm số quái thuộc đúng (questKey, stepKey) vẫn đang còn sống trên bản đồ
+            int aliveTagged = 0;
+            QuestSpawnedEnemyTag[] tags = FindObjectsByType<QuestSpawnedEnemyTag>(FindObjectsSortMode.None);
+            for (int i = 0; i < tags.Length; i++)
+            {
+                QuestSpawnedEnemyTag tag = tags[i];
+                if (tag == null || !tag.gameObject.activeInHierarchy) continue;
+                if (!string.Equals(tag.questKey, questKey, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(tag.stepKey, stepKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                EnemyAI e = tag.GetComponent<EnemyAI>();
+                if (e != null && e.currentHealth > 0f)
+                {
+                    aliveTagged++;
+                }
+            }
+
+            int remainingToKill = Mathf.Max(0, targetTotalCount - currentKilledCount);
+            int budgetLeft = Mathf.Max(0, targetTotalCount - totalSpawnedSoFar);
+            int missingOnField = Mathf.Max(0, remainingToKill - aliveTagged);
+            int toSpawn = Mathf.Clamp(Mathf.Min(budgetLeft, missingOnField), 0, 50);
+            if (toSpawn <= 0) return 0;
+
+            PlayerController pc = PlayerController.Instance ?? FindAnyObjectByType<PlayerController>();
+            Vector3 playerPos = pc != null ? pc.transform.position : Vector3.zero;
+            float groundY = pc != null ? pc.groundY : playerPos.y;
+            float scaleMul = pc != null ? Mathf.Clamp(pc.worldScaleMultiplier, 0.5f, 4f) : (activeMap == 7 ? 3.2f : 1f);
+
+            EnemyAI exactSceneTemplate = FindExactSceneEnemyTemplate(norm);
+            GameObject assetPrefab = exactSceneTemplate == null ? ResolveReal3DEnemyPrefab(norm) : null;
+
+            bool isAutoSpread = string.IsNullOrWhiteSpace(spawnerId) || string.Equals(spawnerId.Trim(), "AUTO", StringComparison.OrdinalIgnoreCase);
+            FixedMapSpawnerPoint primarySpawner = ResolveSpawnerPoint(activeMap, spawnerId, 0);
+
+            int spawned = 0;
+            for (int i = 0; i < toSpawn; i++)
+            {
+                FixedMapSpawnerPoint sp = isAutoSpread
+                    ? ResolveSpawnerPoint(activeMap, "AUTO", i)
+                    : primarySpawner;
+
+                Vector3 center = sp != null ? sp.position : playerPos;
+                center.y = groundY;
+                Vector3 snappedCenter = SnapSpawnPositionToFloor(center, groundY, pc);
+                if (sp != null)
+                {
+                    EnsureFixedSpawnerVisualPad(sp, snappedCenter, scaleMul);
+                }
+
+                float angle = ((i * (360f / Mathf.Max(1, toSpawn))) + 25f) * Mathf.Deg2Rad;
+                float ringRadius = (toSpawn == 1 ? 0.06f : UnityEngine.Random.Range(0.11f, 0.24f)) * scaleMul;
+                Vector3 candidatePos = new Vector3(
+                    snappedCenter.x + Mathf.Cos(angle) * ringRadius,
+                    snappedCenter.y,
+                    snappedCenter.z + Mathf.Sin(angle) * ringRadius
+                );
+                Vector3 finalPos = SnapSpawnPositionToFloor(candidatePos, snappedCenter.y, pc);
+
+                Quaternion facing = Quaternion.identity;
+                Vector3 toPlayer = playerPos - finalPos;
+                toPlayer.y = 0f;
+                if (toPlayer.sqrMagnitude > 0.0004f)
+                {
+                    facing = Quaternion.LookRotation(toPlayer.normalized);
+                }
+
+                GameObject go = InstantiateRealEnemyInstance(norm, exactSceneTemplate, assetPrefab, finalPos, facing, scaleMul, activeMap, pc);
+                if (go != null)
+                {
+                    go.name = $"QuestSpawn_{questKey}_{norm}_{totalSpawnedSoFar + spawned + 1}";
+                    QuestSpawnedEnemyTag tag = go.GetComponent<QuestSpawnedEnemyTag>();
+                    if (tag == null) tag = go.AddComponent<QuestSpawnedEnemyTag>();
+                    tag.questKey = questKey;
+                    tag.stepKey = stepKey;
+                    tag.speciesNorm = norm;
+                    tag.spawnerId = sp != null ? sp.id : "AUTO";
+                    go.SetActive(true);
+                    spawned++;
+                }
+            }
+
+            totalSpawnedSoFar += spawned;
+
+            if (showToast && spawned > 0)
+            {
+                string spLabel = (!isAutoSpread && primarySpawner != null) ? primarySpawner.label : $"các Ổ Spawn cố định Map {activeMap}";
+                string stepPrefix = totalSteps > 1 ? $"[{questTitle} — Đợt Bước {stepNumber}/{totalSteps}]" : $"Nhiệm vụ [{questTitle}]";
+                ItemPickup.ShowToast($"👾 {stepPrefix}: Xuất hiện {spawned}x {GetVietnameseEnemyLabel(norm)} tại {spLabel}!");
+            }
+
+            return spawned;
+        }
+
+        public static void CleanupQuestSpawnedMonsters(string questKey, string stepKey = null, bool onlyAlive = false)
+        {
+            if (string.IsNullOrWhiteSpace(questKey)) return;
+            QuestSpawnedEnemyTag[] tags = FindObjectsByType<QuestSpawnedEnemyTag>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < tags.Length; i++)
+            {
+                QuestSpawnedEnemyTag tag = tags[i];
+                if (tag == null) continue;
+                if (!string.Equals(tag.questKey, questKey, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(stepKey) && !string.Equals(tag.stepKey, stepKey, StringComparison.OrdinalIgnoreCase)) continue;
+                if (onlyAlive)
+                {
+                    EnemyAI e = tag.GetComponent<EnemyAI>();
+                    if (e != null && e.currentHealth <= 0f) continue;
+                }
+                Destroy(tag.gameObject);
+            }
+        }
+
         private static EnemyAI FindExactSceneEnemyTemplate(string norm)
         {
+            int activeMap = GetCurrentMapIndex();
             EnemyAI[] all = FindObjectsByType<EnemyAI>(FindObjectsInactive.Include, FindObjectsSortMode.None);
             for (int i = 0; i < all.Length; i++)
             {
                 EnemyAI e = all[i];
                 if (e == null) continue;
+                // Không dùng bản sao quái nhiệm vụ hoặc quái đã chết làm mẫu clone
+                if (e.GetComponent<QuestSpawnedEnemyTag>() != null) continue;
+                if (e.gameObject.activeInHierarchy && e.currentHealth <= 0f) continue;
+                // Ở Map 1, Enemy_Beetle có sẵn trong scene là Boss Bọ Cánh Cứng (tỷ lệ lớn 1.35x) -> dùng Prefab Beetle thường cho quái nhiệm vụ
+                if (activeMap == 1 && norm == "beetle" && !string.IsNullOrEmpty(e.enemyName) && e.enemyName.Contains("Boss"))
+                {
+                    continue;
+                }
                 // Phải có MeshRenderer hoặc SkinnedMeshRenderer thật (tránh tuyệt đối clone nhầm object rỗng)
                 if (e.GetComponentInChildren<SkinnedMeshRenderer>(true) == null &&
                     e.GetComponentInChildren<MeshRenderer>(true) == null)

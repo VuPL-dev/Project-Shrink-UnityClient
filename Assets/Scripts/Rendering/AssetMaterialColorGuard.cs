@@ -151,10 +151,20 @@ namespace ProjectShrink.Rendering
         public static void EnsureNpcColored(ShopNpcInteractable npc)
         {
             if (npc == null) return;
-            Color npcTint = npc.isVipMerchant
-                ? new Color(0.86f, 0.68f, 0.26f, 1f)
-                : new Color(0.26f, 0.72f, 0.78f, 1f);
-            EnsureGameObjectColored(npc.gameObject, npcTint, null, null, tintWhiteUntextured: true);
+            bool isFemale = npc.name.IndexOf("female", StringComparison.OrdinalIgnoreCase) >= 0
+                || (npc.name.IndexOf("male", StringComparison.OrdinalIgnoreCase) < 0 && !npc.isVipMerchant);
+            Color npcTint = isFemale
+                ? new Color(0.26f, 0.72f, 0.78f, 1f)
+                : new Color(0.86f, 0.68f, 0.26f, 1f);
+            Texture2D npcAlbedo = LoadEditorTexture(
+                isFemale
+                    ? "Assets/Npc/Npc_female/npc-female/tripo_convert_2627810e-607a-40e7-b9f8-ff79dc10b658.fbm/tripo_node_a0ded0fc-5ac1-4e0d-8086-e803be88974c_BaseColor.png"
+                    : "Assets/Npc/Npc_male/npc-male/tripo_convert_3d5576ea-9a7b-4022-b9f8-6ad0c39e0e83.fbm/tripo_node_81cef473-f36f-4106-ad48-5018c0d9bf4a_BaseColor.png");
+            Texture2D npcNormal = LoadEditorTexture(
+                isFemale
+                    ? "Assets/Npc/Npc_female/npc-female/tripo_convert_2627810e-607a-40e7-b9f8-ff79dc10b658.fbm/tripo_node_a0ded0fc-5ac1-4e0d-8086-e803be88974c_Normal_Bake.png"
+                    : "Assets/Npc/Npc_male/npc-male/tripo_convert_3d5576ea-9a7b-4022-b9f8-6ad0c39e0e83.fbm/tripo_node_81cef473-f36f-4106-ad48-5018c0d9bf4a_Normal_Bake.png");
+            EnsureGameObjectColored(npc.gameObject, npcTint, npcAlbedo, npcNormal, tintWhiteUntextured: true);
         }
 
         public static void EnsureGameObjectColored(

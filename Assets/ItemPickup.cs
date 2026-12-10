@@ -399,9 +399,10 @@ public class ItemPickup : MonoBehaviour
             if (added)
             {
                 HideAndScheduleDestroy();
-                if (itemType == ItemType.Health || heal > 0f)
+                if (string.Equals(id, "health_syringe", System.StringComparison.OrdinalIgnoreCase) ||
+                    (string.IsNullOrEmpty(customItemId) && itemType == ItemType.Health))
                 {
-                    ShowToast("🎒 Đã nhặt [Ống Tiêm Sinh Lực] vào Túi đồ! (Bấm B để mở Túi, H để dùng nhanh)");
+                    ShowToast("🎒 Đã nhặt [Ống Tiêm Sinh Lực] vào Túi đồ!");
                 }
                 else
                 {
@@ -492,7 +493,26 @@ public class ItemPickup : MonoBehaviour
     public static void ShowToast(string msg)
     {
         lastPickupToastMessage = msg;
-        lastPickupToastTime = Time.time;
+        lastPickupToastTime = Time.unscaledTime;
+    }
+
+    public static void RenderGlobalToastIfNeeded()
+    {
+        if (PlayerController.IsInputLockedByUI) return;
+
+        float elapsed = Time.unscaledTime - lastPickupToastTime;
+        bool showToast = elapsed >= 0f && elapsed < 3.0f && !string.IsNullOrEmpty(lastPickupToastMessage);
+        if (!showToast) return;
+
+        bool inventoryWindowOpen = InventoryManager.Instance != null && InventoryManager.Instance.isInventoryOpen;
+        if (inventoryWindowOpen || Event.current == null || Event.current.type != EventType.Repaint || lastToastRenderedFrame == Time.frameCount)
+            return;
+
+        EnsureStylesInitialized();
+        lastToastRenderedFrame = Time.frameCount;
+        Matrix4x4 prevMatrix = ProjectShrink.UI.GameHudTheme.BeginScaledGui(out float virtualW, out _);
+        DrawPickupToast(virtualW, elapsed);
+        ProjectShrink.UI.GameHudTheme.EndScaledGui(prevMatrix);
     }
 
     void OnDisable()
@@ -515,7 +535,8 @@ public class ItemPickup : MonoBehaviour
     {
         if (PlayerController.IsInputLockedByUI) return;
 
-        bool showToast = (Time.time - lastPickupToastTime) < 3.0f && !string.IsNullOrEmpty(lastPickupToastMessage);
+        float toastElapsed = Time.unscaledTime - lastPickupToastTime;
+        bool showToast = toastElapsed >= 0f && toastElapsed < 3.0f && !string.IsNullOrEmpty(lastPickupToastMessage);
         bool showPrompt = (ActivePromptItem == this && !isPickedUp);
 
         if (!showToast && !showPrompt) return;
@@ -529,7 +550,7 @@ public class ItemPickup : MonoBehaviour
         if (showToast && !inventoryWindowOpen && Event.current.type == EventType.Repaint && lastToastRenderedFrame != Time.frameCount)
         {
             lastToastRenderedFrame = Time.frameCount;
-            DrawPickupToast(virtualW);
+            DrawPickupToast(virtualW, toastElapsed);
         }
 
         if (!showPrompt)
@@ -605,22 +626,28 @@ public class ItemPickup : MonoBehaviour
         ProjectShrink.UI.GameHudTheme.EndScaledGui(prevMatrix);
     }
 
-    void DrawPickupToast(float virtualW)
+    private static void DrawPickupToast(float virtualW, float elapsed)
     {
-        // Giữ bảng thông báo nằm gọn trong khoảng trống an toàn giữa Thanh HP/Độc (trái) và Bảng Nhiệm Vụ (phải)
+        // Giữ bảng thông báo nằm gọn trong khoảng trống an toàn giữa Thanh HP/Độc (trái) và Bảng Nhiệm Vụ (phải), tự mờ dần và biến mất sau 3 giây
+        float fadeAlpha = Mathf.Clamp01((3.0f - elapsed) / 0.45f);
         float leftSafe = 314f;
         float rightSafe = virtualW - 348f;
         float availW = rightSafe - leftSafe;
-        float w = Mathf.Clamp(availW - 8f, 200f, 310f);
-        float h = 40f;
-        float x = (availW >= 200f) ? (leftSafe + (availW - w) * 0.5f) : (virtualW - w) * 0.5f;
+        float w = Mathf.Clamp(availW - 8f, 220f, 340f);
+        float h = 42f;
+        float x = (availW >= 220f) ? (leftSafe + (availW - w) * 0.5f) : (virtualW - w) * 0.5f;
         float y = 10f;
+
+        Color prevCol = GUI.color;
+        GUI.color = new Color(1f, 1f, 1f, fadeAlpha);
 
         s_toastStyle.wordWrap = true;
         s_toastStyle.fontSize = 12;
 
-        ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(x, y, w, h), ProjectShrink.UI.GameHudTheme.AccentEmerald, 0.92f);
+        ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(x, y, w, h), ProjectShrink.UI.GameHudTheme.AccentEmerald, 0.94f * fadeAlpha);
+        GUI.color = new Color(1f, 1f, 1f, fadeAlpha);
         GUI.Label(new Rect(x + 8f, y + 1f, w - 16f, h - 2f), lastPickupToastMessage, s_toastStyle);
+        GUI.color = prevCol;
     }
 
     public static GameObject CreateWorldDropById(string itemId, Vector3 worldPos)
@@ -647,6 +674,15 @@ public class ItemPickup : MonoBehaviour
             visual.transform.localScale = Vector3.one * worldSize;
             visual.transform.localPosition = new Vector3(0f, worldSize * 0.12f, 0f);
         }
+        else
+        {
+            // Vật phẩm chưa có mô hình procedural (Ống Tiêm, Thẻ Manh Mối...) -> dựng mô hình dự phòng để luôn nhìn thấy & có màu
+            visual = BuildFallbackDropVisual(itemId);
+            visual.name = "Visual";
+            visual.transform.SetParent(root.transform, false);
+            visual.transform.localScale = Vector3.one * (0.05f * wScale);
+            visual.transform.localPosition = new Vector3(0f, 0.012f * wScale, 0f);
+        }
 
         SphereCollider sc = root.AddComponent<SphereCollider>();
         sc.isTrigger = true;
@@ -663,6 +699,41 @@ public class ItemPickup : MonoBehaviour
         pickup.requireConfirmation = true;
         if (Time.timeSinceLevelLoad > 0.5f) GameAudioManager.PlayLootDrop();
         return root;
+    }
+
+    private static GameObject BuildFallbackDropVisual(string itemId)
+    {
+        GameObject holder = new GameObject("FallbackVisual_" + itemId);
+        bool isSyringe = string.Equals(itemId, "health_syringe", System.StringComparison.OrdinalIgnoreCase);
+
+        if (isSyringe)
+        {
+            Material glass = ItemModelFactory.MakeMat(new Color(0.78f, 0.88f, 0.92f), 0.55f, 0.05f);
+            Material liquid = ItemModelFactory.MakeMat(new Color(0.12f, 0.80f, 0.40f), 0.45f, 0.35f);
+            Material metal = ItemModelFactory.MakeMat(new Color(0.55f, 0.58f, 0.62f), 0.50f, 0.05f);
+            Material red = ItemModelFactory.MakeMat(new Color(0.80f, 0.16f, 0.16f), 0.40f, 0.10f);
+
+            ItemModelFactory.Part(holder.transform, "Barrel", ItemModelFactory.Lathe("SyringeBarrel", new Vector2[]
+            {
+                new Vector2(0f, -0.30f), new Vector2(0.10f, -0.30f), new Vector2(0.10f, 0.28f), new Vector2(0f, 0.28f)
+            }, 14), glass, Vector3.zero, Vector3.zero, Vector3.one);
+            ItemModelFactory.Part(holder.transform, "Liquid", ItemModelFactory.Lathe("SyringeLiquid", new Vector2[]
+            {
+                new Vector2(0f, -0.28f), new Vector2(0.075f, -0.28f), new Vector2(0.075f, 0.14f), new Vector2(0f, 0.14f)
+            }, 12), liquid, Vector3.zero, Vector3.zero, Vector3.one);
+            ItemModelFactory.Box(holder.transform, "Flange", metal, new Vector3(0f, 0.30f, 0f), Vector3.zero, new Vector3(0.30f, 0.04f, 0.10f));
+            ItemModelFactory.Box(holder.transform, "Plunger", red, new Vector3(0f, 0.38f, 0f), Vector3.zero, new Vector3(0.10f, 0.14f, 0.10f));
+            ItemModelFactory.Box(holder.transform, "Needle", metal, new Vector3(0f, -0.42f, 0f), Vector3.zero, new Vector3(0.025f, 0.24f, 0.025f));
+            holder.transform.localRotation = Quaternion.Euler(0f, 0f, 70f);
+        }
+        else
+        {
+            Material card = ItemModelFactory.MakeMat(new Color(0.85f, 0.68f, 0.18f), 0.45f, 0.22f);
+            Material chip = ItemModelFactory.MakeMat(new Color(0.18f, 0.55f, 0.62f), 0.40f, 0.30f);
+            ItemModelFactory.Box(holder.transform, "Card", card, Vector3.zero, new Vector3(70f, 0f, 0f), new Vector3(0.50f, 0.04f, 0.32f));
+            ItemModelFactory.Box(holder.transform, "Chip", chip, new Vector3(-0.12f, 0.03f, 0f), new Vector3(70f, 0f, 0f), new Vector3(0.12f, 0.02f, 0.10f));
+        }
+        return holder;
     }
 
     public static GameObject CreateCoinDrop(int coinAmount, Vector3 worldPos)

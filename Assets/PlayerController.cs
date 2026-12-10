@@ -23,7 +23,7 @@ public class PlayerController : MonoBehaviour
     private static readonly Vector3 DefaultBaseLocalScale = new Vector3(0.03841332f, 0.037831157f, 0.04288886f);
 
     [Header("2. Nhảy & Mặt Sàn")]
-    public float jumpForce = 1.35f;
+    public float jumpForce = 0.84f;
     public float gravity = -9.81f;
     public bool lockToGroundY = true;
     public float groundY = 0.08f;
@@ -150,6 +150,7 @@ public class PlayerController : MonoBehaviour
 
         walkSpeed = 0.36f;
         runSpeed = 0.72f;
+        if (jumpForce > 1.05f || jumpForce <= 0.1f) jumpForce = 0.84f;
         if (rotationSpeed < 30f) rotationSpeed = 35f;
 
         string activeSceneName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
@@ -382,10 +383,10 @@ public class PlayerController : MonoBehaviour
         }
         isClimbingLadder = isOnLadder;
 
-        // Nhảy (Space)
+        // Nhảy (Space) - độ cao nhảy thấp vừa tầm người thu nhỏ, dứt khoát không lơ lửng
         if ((tutLock < 0 || tutLock == 4) && InputCompat.GetKeyDown(KeyCode.Space) && (isGrounded || isOnLadder) && !isAttacking)
         {
-            verticalVelocity = Mathf.Clamp(jumpForce, 1.45f, 1.72f) * Mathf.Sqrt(scaleMul);
+            verticalVelocity = Mathf.Clamp(jumpForce, 0.58f, 0.94f) * Mathf.Sqrt(scaleMul);
             isGrounded = false;
             isOnLadder = false;
             isClimbingLadder = false;
@@ -396,7 +397,7 @@ public class PlayerController : MonoBehaviour
                 animator.ResetTrigger(HashJumpTrig);
                 animator.ResetTrigger(HashJumpState);
                 animator.SetBool(HashIsGrounded, false);
-                animator.speed = 1.65f;
+                animator.speed = 1.90f;
                 if (animator.HasState(0, HashJumpState))
                 {
                     // Bỏ qua phần khụy gối lấy đà đầu clip Mixamo (~18%) và blend mượt sang tư thế bật nhảy
@@ -416,7 +417,7 @@ public class PlayerController : MonoBehaviour
         {
             if (!isGrounded)
             {
-                verticalVelocity += (gravity * 0.85f) * Mathf.Lerp(1f, scaleMul, 0.55f) * Time.deltaTime;
+                verticalVelocity += (gravity * 1.12f) * Mathf.Lerp(1f, scaleMul, 0.55f) * Time.deltaTime;
                 Vector3 vMove = new Vector3(0f, verticalVelocity * Time.deltaTime, 0f);
 
                 if (characterController != null && characterController.enabled)

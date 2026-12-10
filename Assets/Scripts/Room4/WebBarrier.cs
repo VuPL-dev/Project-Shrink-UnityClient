@@ -66,6 +66,28 @@ namespace ProjectShrink.Room4
             IsBossDefeated = true;
         }
 
+        public void ForceBurnImmediate()
+        {
+            IsBossDefeated = true;
+            if (IsBurned) return;
+            IsBurned = true;
+            isBurningAnim = false;
+
+            foreach (Collider c in GetComponentsInChildren<Collider>(true))
+            {
+                if (c != null) c.enabled = false;
+            }
+            foreach (Renderer r in GetComponentsInChildren<Renderer>(true))
+            {
+                if (r != null) r.enabled = false;
+            }
+            if (exitPortalIndicator != null)
+            {
+                exitPortalIndicator.SetActive(true);
+            }
+            OnWebBarrierBurned?.Invoke();
+        }
+
         private void Update()
         {
             if (IsBurned || isBurningAnim) return;

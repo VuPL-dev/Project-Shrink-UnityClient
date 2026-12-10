@@ -6,14 +6,17 @@ using UnityEngine.Networking;
 using UnityEngine.SceneManagement;
 using ProjectShrink.UI;
 using ProjectShrink.Security;
+using ProjectShrink.Enemies;
 
 namespace ProjectShrink.Quests
 {
     /// <summary>
-    /// Quản lý đồng bộ Nhiệm Vụ (Quest & Mission) thời gian thực từ Web Admin -> Unity Client:
-    /// 1. Đồng bộ mọi thay đổi về số lượng quái cần diệt / vật phẩm cần thu thập (targetCount) & tiêu đề của 7 Map chính.
-    /// 2. Tự động nhận & theo dõi các Nhiệm Vụ Mở Rộng (Side / Daily / Custom) do Admin tạo mới trên Web Portal,
-    ///    cộng tiến độ diệt quái / nhặt / chế tạo và trao thưởng Xu + Vật phẩm khi hoàn thành.
+    /// Quản lý đồng bộ Nhiệm Vụ (Quest & Mission Đa Bước) thời gian thực từ Web Admin -> Unity Client:
+    /// 1. Đồng bộ mọi thay đổi về số lượng quái cần diệt / vật phẩm cần thu thập (targetCount), tiêu đề & tích hoàn thành của 7 Map chính.
+    /// 2. Hỗ trợ đầy đủ Nhiệm Vụ Đa Bước (Multi-Step Quests) do Admin tạo mới trên Web Portal:
+    ///    - Thực hiện tuần tự Bước 1 -> Bước 2 -> ... -> Trao thưởng Xu + Vật phẩm.
+    ///    - Với các bước Đánh Quái (KILL) bật autoSpawn, tự động triệu hồi đúng số lượng & chủng loại quái 3D tại Điểm/Ổ Spawn cố định trên Map 1–7!
+    ///    - Tự động hiện thông báo hoàn thành 3s rồi tự tắt, và tự động ẩn các bước/nhiệm vụ đã hoàn thành.
     /// </summary>
     public class WebQuestSyncManager : MonoBehaviour
     {
@@ -28,10 +31,30 @@ namespace ProjectShrink.Quests
             public string title;
             public string description;
             public string missionType;
+            public string stepType;
             public string targetItemId;
             public int targetCount;
             public int orderIndex;
+            public int spawnMapIndex;
+            public string spawnerId;
+            public bool autoSpawn;
             public bool forceCompleted;
+        }
+
+        [Serializable]
+        public class WebQuestStepDto
+        {
+            public string missionKey;
+            public string title;
+            public string description;
+            public string stepType;
+            public string missionType;
+            public string targetId;
+            public int targetCount;
+            public int orderIndex;
+            public int spawnMapIndex;
+            public string spawnerId;
+            public bool autoSpawn;
         }
 
         [Serializable]
@@ -42,8 +65,13 @@ namespace ProjectShrink.Quests
             public string enemyType;
             public int count;
             public int durationSeconds;
+            public int spawnMapIndex;
+            public string spawnerId;
+            public bool autoSpawn;
+            public long spawnRevision;
             public bool forceCompleted;
             public List<string> completedMissions;
+            public List<WebQuestStepDto> steps;
         }
 
         [Serializable]
@@ -85,20 +113,39 @@ namespace ProjectShrink.Quests
             public List<WebQuestDto> data;
         }
 
+        private class CustomQuestStep
+        {
+            public string stepKey;
+            public string title;
+            public string targetType; // KILL | GATHER | CRAFT
+            public string targetId;
+            public int targetCount;
+            public int currentCount;
+            public int orderIndex;
+            public int spawnMapIndex;
+            public string spawnerId;
+            public bool autoSpawn;
+            public bool isCompleted;
+            public bool wasForcedByWeb;
+
+            // Trạng thái tự động spawn quái cho bước này
+            public int totalSpawnedSoFar;
+            public string lastSpawnedSpecies = "";
+            public int lastSpawnedMapIndex = -1;
+        }
+
         private class ActiveWebCustomQuest
         {
             public string questKey;
             public string title;
             public string description;
             public string questType;
-            public string targetType; // KILL | GATHER | CRAFT
-            public string targetId;
-            public int targetCount;
-            public int currentCount;
+            public List<CustomQuestStep> steps = new List<CustomQuestStep>();
             public int rewardCoins;
             public List<WebQuestRewardItemDto> rewardItems;
             public bool isCompleted;
             public bool rewardGranted;
+            public bool wasForcedByWeb;
         }
 
         private static readonly Dictionary<string, WebMissionDto> s_missionOverrides =
@@ -114,7 +161,10 @@ namespace ProjectShrink.Quests
         private readonly HashSet<int> countedKillIds = new HashSet<int>();
         private bool showWebQuestBox = true;
         private float nextSyncTime = 0f;
+        private float pendingSceneSpawnReadyTime = 0f;
+        private bool hasPendingSceneSpawnCheck = false;
         private bool isFetching = false;
+        private string lastFetchedUserId = "";
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
@@ -215,6 +265,8 @@ namespace ProjectShrink.Quests
         {
             if (!IsLoginScene())
             {
+                pendingSceneSpawnReadyTime = Time.unscaledTime + 0.45f;
+                hasPendingSceneSpawnCheck = true;
                 TriggerImmediateSync();
             }
         }
@@ -223,6 +275,9 @@ namespace ProjectShrink.Quests
         {
             if (!IsLoginScene())
             {
+                // Đợi 0.45s sau khi chuyển Map để PlayerController & giới hạn phòng khởi tạo xong rồi tự động spawn quái nhiệm vụ tại Ổ cố định
+                pendingSceneSpawnReadyTime = Time.unscaledTime + 0.45f;
+                hasPendingSceneSpawnCheck = true;
                 nextSyncTime = 0f;
                 TriggerImmediateSync();
             }
@@ -232,7 +287,6 @@ namespace ProjectShrink.Quests
         {
             if (IsLoginScene()) return;
 
-            // Đổi tài khoản đăng nhập -> tải lại nhiệm vụ ngay (nhiệm vụ riêng từng tài khoản)
             string currentUid = GetCurrentUserIdForQuests();
             if (currentUid != lastFetchedUserId && !isFetching)
             {
@@ -240,22 +294,39 @@ namespace ProjectShrink.Quests
                 nextSyncTime = 0f;
             }
 
-            if (customWebQuests.Count > 0 && InputCompat.GetKeyDown(KeyCode.P) && !PlayerController.IsInputLockedByUI)
+            if (HasIncompleteCustomQuests() && InputCompat.GetKeyDown(KeyCode.P) && !PlayerController.IsInputLockedByUI)
             {
                 showWebQuestBox = !showWebQuestBox;
             }
 
+            if (InputCompat.GetKeyDown(KeyCode.F5))
+            {
+                TriggerImmediateSync();
+            }
+
             if (!isFetching && Time.unscaledTime >= nextSyncTime)
             {
-                nextSyncTime = Time.unscaledTime + 8.0f;
+                nextSyncTime = Time.unscaledTime + 2.5f;
                 StartCoroutine(FetchQuestsRoutine());
             }
 
-            // Đồng bộ tiến độ cho nhiệm vụ GATHER dựa trên túi đồ hiện có
+            if (hasPendingSceneSpawnCheck && Time.unscaledTime >= pendingSceneSpawnReadyTime)
+            {
+                hasPendingSceneSpawnCheck = false;
+                SyncAllActiveQuestSpawns();
+            }
+
             UpdateGatherCustomQuestsFromInventory();
         }
 
-        private string lastFetchedUserId = "";
+        private bool HasIncompleteCustomQuests()
+        {
+            for (int i = 0; i < customWebQuests.Count; i++)
+            {
+                if (!customWebQuests[i].isCompleted) return true;
+            }
+            return false;
+        }
 
         private static string GetCurrentUserIdForQuests()
         {
@@ -268,7 +339,7 @@ namespace ProjectShrink.Quests
         {
             if (!isFetching && gameObject.activeInHierarchy)
             {
-                nextSyncTime = Time.unscaledTime + 8.0f;
+                nextSyncTime = Time.unscaledTime + 2.5f;
                 StartCoroutine(FetchQuestsRoutine());
             }
         }
@@ -342,7 +413,6 @@ namespace ProjectShrink.Quests
                     }
                 }
 
-                // 1. Lưu tất cả override Mission cho 7 Map chính
                 if (q.missions != null)
                 {
                     for (int m = 0; m < q.missions.Count; m++)
@@ -360,49 +430,146 @@ namespace ProjectShrink.Quests
                     }
                 }
 
-                // 2. Các Quest tạo mới trên Web (Side / Daily / Custom — không phải QUEST_MAIN_MAP1..7)
                 if (!q.questKey.StartsWith("QUEST_MAIN_MAP", StringComparison.OrdinalIgnoreCase))
                 {
                     activeCustomKeys.Add(q.questKey);
-                    UpsertCustomWebQuest(q);
+                    UpsertCustomWebQuest(q, questForced);
                 }
             }
 
-            customWebQuests.RemoveAll(c => !activeCustomKeys.Contains(c.questKey));
+            // Dọn quái nhiệm vụ của các Quest đã bị Admin tắt hoặc xóa khỏi Web
+            for (int i = customWebQuests.Count - 1; i >= 0; i--)
+            {
+                if (!activeCustomKeys.Contains(customWebQuests[i].questKey))
+                {
+                    MapEnemySpawnDirector.CleanupQuestSpawnedMonsters(customWebQuests[i].questKey);
+                    customWebQuests.RemoveAt(i);
+                }
+            }
+
             OnQuestsSynced?.Invoke();
+
+            if (!IsLoginScene() && Time.timeSinceLevelLoad >= 0.40f)
+            {
+                SyncAllActiveQuestSpawns();
+            }
         }
 
-        private void UpsertCustomWebQuest(WebQuestDto q)
+        private static List<CustomQuestStep> BuildIncomingStepsFromDto(WebQuestDto q)
         {
-            string tType = "KILL";
-            string tId = "Beetle";
-            int tCount = 1;
+            List<CustomQuestStep> result = new List<CustomQuestStep>();
+
+            Dictionary<string, WebQuestStepDto> metaByKey = new Dictionary<string, WebQuestStepDto>(StringComparer.OrdinalIgnoreCase);
+            if (q.requirements != null && q.requirements.steps != null)
+            {
+                for (int i = 0; i < q.requirements.steps.Count; i++)
+                {
+                    WebQuestStepDto s = q.requirements.steps[i];
+                    if (s != null && !string.IsNullOrEmpty(s.missionKey))
+                    {
+                        metaByKey[s.missionKey.Trim()] = s;
+                    }
+                }
+            }
 
             if (q.missions != null && q.missions.Count > 0)
             {
-                WebMissionDto firstMs = q.missions[0];
-                if (firstMs.missionType == "COLLECT_ITEM") tType = "GATHER";
-                else if (firstMs.missionType == "KILL_ENEMY") tType = "KILL";
-                tId = firstMs.targetItemId ?? "";
-                tCount = Mathf.Max(1, firstMs.targetCount);
-            }
-            else if (q.requirements != null && !string.IsNullOrEmpty(q.requirements.targetType))
-            {
-                tType = q.requirements.targetType.ToUpperInvariant();
-                tId = tType == "KILL" ? (q.requirements.enemyType ?? "") : (q.requirements.itemId ?? "");
-                tCount = Mathf.Max(1, q.requirements.count);
+                List<WebMissionDto> sorted = new List<WebMissionDto>(q.missions);
+                sorted.Sort((a, b) => (a != null ? a.orderIndex : 0).CompareTo(b != null ? b.orderIndex : 0));
+
+                for (int i = 0; i < sorted.Count; i++)
+                {
+                    WebMissionDto m = sorted[i];
+                    if (m == null) continue;
+                    string key = string.IsNullOrEmpty(m.missionKey) ? $"{q.questKey}_STEP_{i + 1}" : m.missionKey.Trim();
+                    metaByKey.TryGetValue(key, out WebQuestStepDto meta);
+
+                    string st = !string.IsNullOrEmpty(m.stepType) ? m.stepType.ToUpperInvariant()
+                        : (meta != null && !string.IsNullOrEmpty(meta.stepType) ? meta.stepType.ToUpperInvariant()
+                        : (m.missionType == "KILL_ENEMY" ? "KILL" : "GATHER"));
+                    if (st != "KILL" && st != "GATHER" && st != "CRAFT") st = "KILL";
+
+                    string tid = !string.IsNullOrEmpty(m.targetItemId) ? m.targetItemId.Trim()
+                        : (meta != null && !string.IsNullOrEmpty(meta.targetId) ? meta.targetId.Trim() : "Beetle");
+
+                    int mapIdx = m.spawnMapIndex > 0 ? m.spawnMapIndex : (meta != null ? meta.spawnMapIndex : 0);
+                    string spId = !string.IsNullOrEmpty(m.spawnerId) ? m.spawnerId : (meta != null && !string.IsNullOrEmpty(meta.spawnerId) ? meta.spawnerId : "AUTO");
+                    bool autoSp = st == "KILL" && (m.autoSpawn || (meta != null ? meta.autoSpawn : true));
+
+                    result.Add(new CustomQuestStep
+                    {
+                        stepKey = key,
+                        title = string.IsNullOrEmpty(m.title) ? key : m.title,
+                        targetType = st,
+                        targetId = tid,
+                        targetCount = Mathf.Max(1, m.targetCount),
+                        orderIndex = m.orderIndex > 0 ? m.orderIndex : (i + 1),
+                        spawnMapIndex = Mathf.Clamp(mapIdx, 0, 7),
+                        spawnerId = string.IsNullOrEmpty(spId) ? "AUTO" : spId,
+                        autoSpawn = autoSp,
+                    });
+                }
+                return result;
             }
 
-            if (tType != "KILL" && tType != "GATHER" && tType != "CRAFT")
+            if (q.requirements != null && q.requirements.steps != null && q.requirements.steps.Count > 0)
             {
-                tType = "KILL";
+                for (int i = 0; i < q.requirements.steps.Count; i++)
+                {
+                    WebQuestStepDto s = q.requirements.steps[i];
+                    if (s == null) continue;
+                    string st = string.IsNullOrEmpty(s.stepType) ? "KILL" : s.stepType.ToUpperInvariant();
+                    if (st != "KILL" && st != "GATHER" && st != "CRAFT") st = "KILL";
+                    string key = string.IsNullOrEmpty(s.missionKey) ? $"{q.questKey}_STEP_{i + 1}" : s.missionKey.Trim();
+                    result.Add(new CustomQuestStep
+                    {
+                        stepKey = key,
+                        title = string.IsNullOrEmpty(s.title) ? key : s.title,
+                        targetType = st,
+                        targetId = string.IsNullOrEmpty(s.targetId) ? "Beetle" : s.targetId.Trim(),
+                        targetCount = Mathf.Max(1, s.targetCount),
+                        orderIndex = s.orderIndex > 0 ? s.orderIndex : (i + 1),
+                        spawnMapIndex = Mathf.Clamp(s.spawnMapIndex, 0, 7),
+                        spawnerId = string.IsNullOrEmpty(s.spawnerId) ? "AUTO" : s.spawnerId,
+                        autoSpawn = st == "KILL" ? s.autoSpawn : false,
+                    });
+                }
+                return result;
             }
 
+            // Fallback cho Quest đơn 1 bước kiểu cũ
+            string fallbackType = (q.requirements != null && !string.IsNullOrEmpty(q.requirements.targetType))
+                ? q.requirements.targetType.ToUpperInvariant()
+                : "KILL";
+            if (fallbackType != "KILL" && fallbackType != "GATHER" && fallbackType != "CRAFT") fallbackType = "KILL";
+            string fallbackId = fallbackType == "KILL"
+                ? (q.requirements != null && !string.IsNullOrEmpty(q.requirements.enemyType) ? q.requirements.enemyType : "Beetle")
+                : (q.requirements != null && !string.IsNullOrEmpty(q.requirements.itemId) ? q.requirements.itemId : "health_syringe");
+            int fallbackCount = q.requirements != null ? Mathf.Max(1, q.requirements.count) : 1;
+
+            result.Add(new CustomQuestStep
+            {
+                stepKey = $"{q.questKey}_STEP_1",
+                title = string.IsNullOrEmpty(q.title) ? q.questKey : q.title,
+                targetType = fallbackType,
+                targetId = fallbackId,
+                targetCount = fallbackCount,
+                orderIndex = 1,
+                spawnMapIndex = q.requirements != null ? Mathf.Clamp(q.requirements.spawnMapIndex, 0, 7) : 0,
+                spawnerId = q.requirements != null && !string.IsNullOrEmpty(q.requirements.spawnerId) ? q.requirements.spawnerId : "AUTO",
+                autoSpawn = fallbackType == "KILL",
+            });
+            return result;
+        }
+
+        private void UpsertCustomWebQuest(WebQuestDto q, bool questForced)
+        {
             int coinsReward = q.rewards != null ? Mathf.Max(0, q.rewards.gold) : 0;
             List<WebQuestRewardItemDto> rewardItems = q.rewards != null ? q.rewards.items : null;
-
             string donePref = GetQuestDonePrefKey(q.questKey);
             bool alreadyDoneBefore = PlayerPrefs.GetInt(donePref, 0) == 1;
+
+            List<CustomQuestStep> incomingSteps = BuildIncomingStepsFromDto(q);
 
             ActiveWebCustomQuest existing = customWebQuests.Find(x => string.Equals(x.questKey, q.questKey, StringComparison.OrdinalIgnoreCase));
             if (existing == null)
@@ -413,34 +580,189 @@ namespace ProjectShrink.Quests
                     title = string.IsNullOrEmpty(q.title) ? q.questKey : q.title,
                     description = q.description ?? "",
                     questType = string.IsNullOrEmpty(q.questType) ? "Side" : q.questType,
-                    targetType = tType,
-                    targetId = tId,
-                    targetCount = tCount,
-                    currentCount = alreadyDoneBefore ? tCount : 0,
                     rewardCoins = coinsReward,
                     rewardItems = rewardItems,
                     isCompleted = alreadyDoneBefore,
                     rewardGranted = alreadyDoneBefore,
+                    wasForcedByWeb = questForced && alreadyDoneBefore,
                 };
+                for (int i = 0; i < incomingSteps.Count; i++)
+                {
+                    CustomQuestStep st = incomingSteps[i];
+                    if (alreadyDoneBefore)
+                    {
+                        st.currentCount = st.targetCount;
+                        st.isCompleted = true;
+                    }
+                    existing.steps.Add(st);
+                }
                 customWebQuests.Add(existing);
             }
             else
             {
                 existing.title = string.IsNullOrEmpty(q.title) ? q.questKey : q.title;
                 existing.description = q.description ?? "";
-                existing.targetType = tType;
-                existing.targetId = tId;
-                existing.targetCount = tCount;
                 existing.rewardCoins = coinsReward;
                 existing.rewardItems = rewardItems;
-                if (existing.currentCount < existing.targetCount)
+
+                if (!questForced && existing.wasForcedByWeb)
                 {
+                    existing.wasForcedByWeb = false;
+                    existing.isCompleted = false;
+                    existing.rewardGranted = false;
+                    PlayerPrefs.DeleteKey(donePref);
+                    PlayerPrefs.Save();
+                    for (int s = 0; s < existing.steps.Count; s++)
+                    {
+                        existing.steps[s].isCompleted = false;
+                        existing.steps[s].wasForcedByWeb = false;
+                        existing.steps[s].currentCount = 0;
+                        existing.steps[s].totalSpawnedSoFar = 0;
+                    }
+                }
+
+                // Đồng bộ danh sách các bước (giữ nguyên tiến độ các bước đang làm dở)
+                List<CustomQuestStep> mergedSteps = new List<CustomQuestStep>(incomingSteps.Count);
+                for (int i = 0; i < incomingSteps.Count; i++)
+                {
+                    CustomQuestStep inc = incomingSteps[i];
+                    CustomQuestStep old = existing.steps.Find(s => string.Equals(s.stepKey, inc.stepKey, StringComparison.OrdinalIgnoreCase));
+                    if (old != null)
+                    {
+                        old.title = inc.title;
+                        old.targetType = inc.targetType;
+                        old.targetId = inc.targetId;
+                        old.targetCount = inc.targetCount;
+                        old.orderIndex = inc.orderIndex;
+                        old.spawnMapIndex = inc.spawnMapIndex;
+                        old.spawnerId = inc.spawnerId;
+                        old.autoSpawn = inc.autoSpawn;
+                        if (!old.wasForcedByWeb && !existing.isCompleted)
+                        {
+                            old.isCompleted = old.currentCount >= old.targetCount;
+                        }
+                        mergedSteps.Add(old);
+                    }
+                    else
+                    {
+                        if (existing.isCompleted && !questForced)
+                        {
+                            // Admin vừa thêm bước mới vào nhiệm vụ -> mở lại nhiệm vụ để làm bước mới
+                            existing.isCompleted = false;
+                        }
+                        mergedSteps.Add(inc);
+                    }
+                }
+                existing.steps = mergedSteps;
+            }
+
+            // Áp dụng tích hoàn thành từng bước (hoặc bỏ tích) từ Web Admin
+            bool canShowLiveToast = Time.timeSinceLevelLoad > 0.65f;
+            for (int i = 0; i < existing.steps.Count; i++)
+            {
+                CustomQuestStep st = existing.steps[i];
+                bool stepForced = questForced || IsMissionForceCompleted(st.stepKey);
+                if (stepForced && !st.isCompleted)
+                {
+                    st.wasForcedByWeb = true;
+                    st.currentCount = st.targetCount;
+                    st.isCompleted = true;
+                    MapEnemySpawnDirector.CleanupQuestSpawnedMonsters(existing.questKey, st.stepKey);
+                    if (canShowLiveToast && !questForced)
+                    {
+                        GameAudioManager.PlayMissionComplete();
+                        ItemPickup.ShowToast($"✅ Hoàn thành Bước {i + 1}/{existing.steps.Count}: {st.title}!");
+                    }
+                }
+                else if (!stepForced && st.wasForcedByWeb)
+                {
+                    st.wasForcedByWeb = false;
+                    st.isCompleted = false;
+                    st.currentCount = 0;
+                    st.totalSpawnedSoFar = 0;
                     existing.isCompleted = false;
                 }
-                else
+            }
+
+            if (questForced && !existing.isCompleted)
+            {
+                existing.wasForcedByWeb = true;
+                for (int i = 0; i < existing.steps.Count; i++)
                 {
-                    existing.currentCount = existing.targetCount;
-                    existing.isCompleted = true;
+                    existing.steps[i].currentCount = existing.steps[i].targetCount;
+                    existing.steps[i].isCompleted = true;
+                }
+                MapEnemySpawnDirector.CleanupQuestSpawnedMonsters(existing.questKey);
+                CheckCompleteCustomQuest(existing);
+            }
+            else
+            {
+                CheckCompleteCustomQuest(existing);
+            }
+        }
+
+        private static CustomQuestStep GetCurrentActiveStep(ActiveWebCustomQuest q, out int stepIndex)
+        {
+            stepIndex = -1;
+            if (q == null || q.isCompleted || q.steps == null) return null;
+            for (int i = 0; i < q.steps.Count; i++)
+            {
+                if (!q.steps[i].isCompleted)
+                {
+                    stepIndex = i;
+                    return q.steps[i];
+                }
+            }
+            return null;
+        }
+
+        private void SyncAllActiveQuestSpawns()
+        {
+            if (IsLoginScene()) return;
+
+            for (int i = 0; i < customWebQuests.Count; i++)
+            {
+                ActiveWebCustomQuest q = customWebQuests[i];
+                if (q == null || q.isCompleted) continue;
+
+                CustomQuestStep activeStep = GetCurrentActiveStep(q, out int activeStepIdx);
+
+                // Đảm bảo TUYỆT ĐỐI chỉ bước đang hoạt động hiện tại mới có quái nhiệm vụ trên bản đồ:
+                // Các bước phía sau (chưa tới lượt) giữ nguyên ở trạng thái chờ (totalSpawnedSoFar = 0), không bao giờ spawn trước!
+                for (int s = 0; s < q.steps.Count; s++)
+                {
+                    if (s == activeStepIdx) continue;
+                    CustomQuestStep other = q.steps[s];
+                    if (other.totalSpawnedSoFar > 0)
+                    {
+                        MapEnemySpawnDirector.CleanupQuestSpawnedMonsters(q.questKey, other.stepKey, onlyAlive: true);
+                        if (s > activeStepIdx && !other.isCompleted)
+                        {
+                            other.totalSpawnedSoFar = 0;
+                        }
+                    }
+                }
+
+                if (activeStep == null) continue;
+
+                if (activeStep.targetType == "KILL" && activeStep.autoSpawn)
+                {
+                    MapEnemySpawnDirector.SyncQuestStepMonsterSpawns(
+                        q.questKey,
+                        activeStep.stepKey,
+                        activeStep.targetId,
+                        activeStep.targetCount,
+                        activeStep.currentCount,
+                        activeStep.spawnMapIndex,
+                        activeStep.spawnerId,
+                        ref activeStep.totalSpawnedSoFar,
+                        ref activeStep.lastSpawnedSpecies,
+                        ref activeStep.lastSpawnedMapIndex,
+                        showToast: true,
+                        questTitle: LocalizeQuestTitle(q.title, q.questKey),
+                        stepNumber: activeStepIdx + 1,
+                        totalSteps: q.steps.Count
+                    );
                 }
             }
         }
@@ -462,25 +784,39 @@ namespace ProjectShrink.Quests
             string speciesStr = enemy.species.ToString().ToLowerInvariant();
             string nameStr = (enemy.enemyName ?? "").ToLowerInvariant();
             bool isSpiderBoss = enemy is ProjectShrink.Room4.SpiderBossAI;
+            QuestSpawnedEnemyTag spawnTag = enemy.GetComponent<QuestSpawnedEnemyTag>();
+            int activeMap = MapEnemySpawnDirector.GetCurrentMapIndex();
 
             for (int i = 0; i < customWebQuests.Count; i++)
             {
                 var q = customWebQuests[i];
-                if (q.isCompleted || q.targetType != "KILL") continue;
+                if (q.isCompleted) continue;
 
-                string req = (q.targetId ?? "").Trim().ToLowerInvariant();
-                bool match = string.IsNullOrEmpty(req)
+                CustomQuestStep step = GetCurrentActiveStep(q, out int stepIdx);
+                if (step == null || step.targetType != "KILL") continue;
+
+                // Nếu bước này yêu cầu đánh ở Map cụ thể thì chỉ tính khi đang ở đúng Map đó
+                if (step.spawnMapIndex > 0 && step.spawnMapIndex != activeMap) continue;
+
+                bool taggedForThisStep = spawnTag != null
+                    && string.Equals(spawnTag.questKey, q.questKey, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(spawnTag.stepKey, step.stepKey, StringComparison.OrdinalIgnoreCase);
+
+                string req = (step.targetId ?? "").Trim().ToLowerInvariant();
+                bool match = taggedForThisStep
+                    || string.IsNullOrEmpty(req)
                     || req == speciesStr
                     || nameStr.Contains(req)
                     || (isSpiderBoss && req.Contains("spider"))
                     || (req.Contains("boss_final") && speciesStr == "finalboss")
+                    || (req == "securitydrone" && speciesStr == "blightdrone")
                     || (req == "beetle" && speciesStr == "beetle")
                     || (req == "ant" && speciesStr == "ant");
 
                 if (match)
                 {
-                    q.currentCount = Mathf.Min(q.targetCount, q.currentCount + 1);
-                    CheckCompleteCustomQuest(q);
+                    step.currentCount = Mathf.Min(step.targetCount, step.currentCount + 1);
+                    AdvanceOrCompleteStep(q, step, stepIdx);
                 }
             }
         }
@@ -497,11 +833,15 @@ namespace ProjectShrink.Quests
             for (int i = 0; i < customWebQuests.Count; i++)
             {
                 var q = customWebQuests[i];
-                if (q.isCompleted || q.targetType != "CRAFT") continue;
-                if (string.IsNullOrEmpty(q.targetId) || string.Equals(q.targetId, itemId, StringComparison.OrdinalIgnoreCase))
+                if (q.isCompleted) continue;
+
+                CustomQuestStep step = GetCurrentActiveStep(q, out int stepIdx);
+                if (step == null || step.targetType != "CRAFT") continue;
+
+                if (string.IsNullOrEmpty(step.targetId) || string.Equals(step.targetId, itemId, StringComparison.OrdinalIgnoreCase))
                 {
-                    q.currentCount = Mathf.Min(q.targetCount, q.currentCount + craftedAmount);
-                    CheckCompleteCustomQuestsSafe(q);
+                    step.currentCount = Mathf.Min(step.targetCount, step.currentCount + craftedAmount);
+                    AdvanceOrCompleteStep(q, step, stepIdx);
                 }
             }
         }
@@ -514,34 +854,76 @@ namespace ProjectShrink.Quests
             for (int i = 0; i < customWebQuests.Count; i++)
             {
                 var q = customWebQuests[i];
-                if (q.isCompleted || q.targetType != "GATHER") continue;
+                if (q.isCompleted) continue;
+
+                CustomQuestStep step = GetCurrentActiveStep(q, out int stepIdx);
+                if (step == null || step.targetType != "GATHER") continue;
 
                 int totalInBag = 0;
                 for (int s = 0; s < inv.items.Count; s++)
                 {
                     var slot = inv.items[s];
-                    if (slot != null && string.Equals(slot.itemId, q.targetId, StringComparison.OrdinalIgnoreCase))
+                    if (slot != null && string.Equals(slot.itemId, step.targetId, StringComparison.OrdinalIgnoreCase))
                     {
                         totalInBag += slot.quantity;
                     }
                 }
-                if (totalInBag > q.currentCount)
+                if (totalInBag > step.currentCount)
                 {
-                    q.currentCount = Mathf.Min(q.targetCount, totalInBag);
-                    CheckCompleteCustomQuest(q);
+                    step.currentCount = Mathf.Min(step.targetCount, totalInBag);
+                    AdvanceOrCompleteStep(q, step, stepIdx);
                 }
             }
         }
 
-        private void CheckCompleteCustomQuestsSafe(ActiveWebCustomQuest q) => CheckCompleteCustomQuest(q);
+        private void AdvanceOrCompleteStep(ActiveWebCustomQuest q, CustomQuestStep step, int stepIdx)
+        {
+            if (q == null || step == null || step.isCompleted) return;
+            if (step.currentCount < step.targetCount) return;
+
+            step.currentCount = step.targetCount;
+            step.isCompleted = true;
+            // Dọn sạch quái thừa (nếu còn sống) của đợt bước vừa xong trước khi mở khóa đợt bước tiếp theo
+            MapEnemySpawnDirector.CleanupQuestSpawnedMonsters(q.questKey, step.stepKey, onlyAlive: true);
+
+            CustomQuestStep nextStep = GetCurrentActiveStep(q, out int nextIdx);
+            if (nextStep != null)
+            {
+                GameAudioManager.PlayMissionComplete();
+                // Nếu bước kế tiếp là Đánh Quái có bật autoSpawn -> bây giờ mới tự động triệu hồi đợt quái của Bước tiếp theo!
+                if (nextStep.targetType == "KILL" && nextStep.autoSpawn)
+                {
+                    nextStep.totalSpawnedSoFar = 0;
+                    SyncAllActiveQuestSpawns();
+                }
+                else
+                {
+                    ItemPickup.ShowToast($"✅ Xong Bước {stepIdx + 1}/{q.steps.Count}: {step.title}! Tiếp theo: Bước {nextIdx + 1} — {nextStep.title}");
+                }
+            }
+            else
+            {
+                CheckCompleteCustomQuest(q);
+            }
+        }
 
         private void CheckCompleteCustomQuest(ActiveWebCustomQuest q)
         {
             if (q == null || q.isCompleted) return;
-            if (q.currentCount < q.targetCount) return;
+            if (q.steps == null || q.steps.Count == 0) return;
 
-            q.currentCount = q.targetCount;
+            for (int i = 0; i < q.steps.Count; i++)
+            {
+                if (!q.steps[i].isCompleted && q.steps[i].currentCount < q.steps[i].targetCount)
+                {
+                    return;
+                }
+                q.steps[i].currentCount = q.steps[i].targetCount;
+                q.steps[i].isCompleted = true;
+            }
+
             q.isCompleted = true;
+            MapEnemySpawnDirector.CleanupQuestSpawnedMonsters(q.questKey);
 
             if (!q.rewardGranted)
             {
@@ -568,7 +950,7 @@ namespace ProjectShrink.Quests
 
                 GameAudioManager.PlayMissionComplete();
                 string rewardDesc = q.rewardCoins > 0 ? $" (+{q.rewardCoins} Xu)" : "";
-                ItemPickup.ShowToast($"🏆 Hoàn thành Nhiệm vụ Web [{q.title}]{rewardDesc}!");
+                ItemPickup.ShowToast($"🏆 Hoàn thành Nhiệm vụ [{LocalizeQuestTitle(q.title, q.questKey)}]{rewardDesc}!");
             }
         }
 
@@ -645,7 +1027,6 @@ namespace ProjectShrink.Quests
         private void OnGUI()
         {
             if (IsLoginScene()) return;
-            if (customWebQuests.Count == 0) return;
             if (PlayerHealth.IsPoisonGameOver || InGameSettingsMenu.IsMenuOpen) return;
             if (EndingManager.Instance != null && EndingManager.Instance.IsEndingActive) return;
             if (InventoryManager.Instance != null && InventoryManager.Instance.isInventoryOpen) return;
@@ -653,47 +1034,96 @@ namespace ProjectShrink.Quests
             if (ProjectShrink.Shop.ShopNpcInteractable.IsAnyDialogueOpen) return;
             if (ProjectShrink.Shop.WalletHistoryAndExchangeUI.IsWalletOpen) return;
 
+            // Đảm bảo thông báo hoàn thành nhiệm vụ / nhặt vật phẩm luôn hiển thị 3s rồi tự biến mất
+            ItemPickup.RenderGlobalToastIfNeeded();
+
+            int incompleteCount = 0;
+            for (int i = 0; i < customWebQuests.Count; i++)
+            {
+                if (!customWebQuests[i].isCompleted) incompleteCount++;
+            }
+            if (incompleteCount == 0) return;
+
             Matrix4x4 prevMatrix = GameHudTheme.BeginScaledGui(out float vW, out float vH);
 
-            // Đặt gọn bên trái ngay dưới bảng HP / Độc Tố / Tiền Tệ (cardX = 12, bottom = 102)
-            float w = 304f;
+            float w = 316f;
             float x = 12f;
             float topY = 110f;
 
             if (showWebQuestBox)
             {
-                int countToShow = Mathf.Min(3, customWebQuests.Count);
-                float rowH = 38f;
-                float h = 34f + countToShow * rowH + 8f;
+                int questsToShow = Mathf.Min(3, incompleteCount);
+                float totalContentH = 0f;
+                int countedQ = 0;
+                for (int i = 0; i < customWebQuests.Count && countedQ < questsToShow; i++)
+                {
+                    var q = customWebQuests[i];
+                    if (q.isCompleted) continue;
+                    countedQ++;
+                    int remSteps = 0;
+                    for (int s = 0; s < q.steps.Count; s++) if (!q.steps[s].isCompleted) remSteps++;
+                    int stepRowsToDraw = Mathf.Clamp(remSteps, 1, 3);
+                    totalContentH += 20f + stepRowsToDraw * 20f + 6f;
+                }
+
+                float h = 34f + totalContentH + 6f;
                 if (topY + h > vH - 46f) topY = Mathf.Max(108f, vH - h - 46f);
 
                 GameHudTheme.DrawCard(new Rect(x, topY, w, h), GameHudTheme.AccentAmber, 0.90f);
-                GUI.Label(new Rect(x + 10f, topY + 6f, w - 50f, 20f), $"🌐 NHIỆM VỤ ({customWebQuests.Count})", GameHudTheme.HeaderStyle);
+                GUI.Label(new Rect(x + 10f, topY + 6f, w - 50f, 20f), $"🌐 NHIỆM VỤ ({incompleteCount})", GameHudTheme.HeaderStyle);
                 if (GUI.Button(new Rect(x + w - 34f, topY + 6f, 26f, 18f), "—", GameHudTheme.PillBtnStyle))
                 {
                     showWebQuestBox = false;
                 }
 
                 float ry = topY + 30f;
-                for (int i = 0; i < countToShow; i++)
+                int shown = 0;
+                for (int i = 0; i < customWebQuests.Count && shown < questsToShow; i++)
                 {
                     var q = customWebQuests[i];
-                    string icon = q.isCompleted ? "✔" : "▶";
-                    GUIStyle st = q.isCompleted ? GameHudTheme.TaskDoneStyle : GameHudTheme.TaskActiveStyle;
+                    if (q.isCompleted) continue; // Nhiệm vụ đã hoàn thành tự động ẩn khỏi danh sách
+                    shown++;
+
+                    int doneSteps = 0;
+                    for (int s = 0; s < q.steps.Count; s++) if (q.steps[s].isCompleted) doneSteps++;
+                    GetCurrentActiveStep(q, out int activeStepIdx);
+
                     string typeVi = LocalizeQuestType(q.questType);
                     string titleVi = LocalizeQuestTitle(q.title, q.questKey);
-                    string verbVi = LocalizeActionVerb(q.targetType);
-                    string targetVi = LocalizeTargetName(q.targetId, q.targetType);
-                    string line = $"{icon} [{typeVi}] {titleVi}\n    {verbVi}: {targetVi} ({q.currentCount}/{q.targetCount})";
-                    GUI.Label(new Rect(x + 10f, ry, w - 18f, rowH - 2f), line, st);
-                    ry += rowH;
+                    string stepTag = q.steps.Count > 1 ? $" ({doneSteps}/{q.steps.Count} bước)" : "";
+                    GUI.Label(new Rect(x + 10f, ry, w - 18f, 19f), $"📜 [{typeVi}] {titleVi}{stepTag}", GameHudTheme.TaskActiveStyle);
+                    ry += 19f;
+
+                    int drawnSteps = 0;
+                    for (int s = 0; s < q.steps.Count && drawnSteps < 3; s++)
+                    {
+                        var st = q.steps[s];
+                        if (st.isCompleted) continue; // Các bước đã xong tự động ẩn đi
+                        drawnSteps++;
+
+                        bool isCurrentStep = (s == activeStepIdx);
+                        string prefix = isCurrentStep ? "   ▶ " : "   ⏳ ";
+                        GUIStyle stStyle = isCurrentStep ? GameHudTheme.TaskActiveStyle : GameHudTheme.TaskLockedStyle;
+                        string mapHint = (st.targetType == "KILL" && st.spawnMapIndex > 0) ? $" [Map {st.spawnMapIndex}]" : "";
+                        string verbVi = LocalizeActionVerb(st.targetType);
+                        string targetVi = LocalizeTargetName(st.targetId, st.targetType);
+                        string stepLine = q.steps.Count > 1
+                            ? (isCurrentStep
+                                ? $"{prefix}B{s + 1} (Đang làm): {verbVi} {targetVi} ({st.currentCount}/{st.targetCount}){mapHint}"
+                                : $"{prefix}B{s + 1} (Chờ xong B{s}): {verbVi} {targetVi} (0/{st.targetCount})")
+                            : $"{prefix}{verbVi}: {targetVi} ({st.currentCount}/{st.targetCount}){mapHint}";
+
+                        GUI.Label(new Rect(x + 10f, ry, w - 18f, 19f), stepLine, stStyle);
+                        ry += 20f;
+                    }
+                    ry += 5f;
                 }
             }
             else
             {
-                Rect pill = new Rect(x, topY, 184f, GameHudTheme.QuestPillHeight);
+                Rect pill = new Rect(x, topY, 188f, GameHudTheme.QuestPillHeight);
                 GameHudTheme.DrawCard(pill, GameHudTheme.AccentAmber, 0.88f);
-                if (GUI.Button(pill, $"🌐 Nhiệm Vụ ({customWebQuests.Count}) [P]", GameHudTheme.PillBtnStyle))
+                if (GUI.Button(pill, $"🌐 Nhiệm Vụ ({incompleteCount}) [P]", GameHudTheme.PillBtnStyle))
                 {
                     showWebQuestBox = true;
                 }

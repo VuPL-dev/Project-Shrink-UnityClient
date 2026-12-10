@@ -146,6 +146,10 @@ namespace ProjectShrink.Security
             PlayDragonflyAnimation("01_Cruise_90pct_Speed");
         }
 
+        private bool hasServerDropConfig = false;
+        private string serverDropItemId = "";
+        private float serverDropRate = 1f;
+
         public void ApplyServerConfig()
         {
             if (InventoryManager.ServerEnemyCache == null) return;
@@ -156,6 +160,9 @@ namespace ProjectShrink.Security
                 string low = cfg.enemyId.ToLowerInvariant().Trim();
                 if (low == "securitydrone" || low.Contains("dragonfly") || low == "drone")
                 {
+                    hasServerDropConfig = true;
+                    serverDropItemId = (cfg.dropItemId ?? "").Trim();
+                    serverDropRate = cfg.dropRate;
                     if (cfg.hp > 0f)
                     {
                         bool undamaged = Mathf.Abs(currentHealth - maxHealth) < 0.5f;
@@ -836,7 +843,22 @@ namespace ProjectShrink.Security
             if (visionConeLine != null) visionConeLine.enabled = false;
             if (scannerLight != null) scannerLight.enabled = false;
 
-            if (dropItemPrefab != null)
+            if (hasServerDropConfig)
+            {
+                Vector3 cfgDropPos = new Vector3(transform.position.x, baseHoverY - 0.04f, transform.position.z);
+                float chance = serverDropRate > 1f ? Mathf.Clamp01(serverDropRate / 100f) : Mathf.Clamp01(serverDropRate);
+                if (!string.IsNullOrEmpty(serverDropItemId) && chance > 0f && UnityEngine.Random.value <= chance)
+                {
+                    ItemPickup.CreateWorldDropById(serverDropItemId, cfgDropPos);
+                    InventoryManager.GetItemDefinition(serverDropItemId, out string dName, out _, out _, out _);
+                    ItemPickup.ShowToast($"🎁 Đã hạ {droneName}! Rơi ra [{(string.IsNullOrEmpty(dName) ? serverDropItemId : dName)}]!");
+                }
+                else
+                {
+                    ItemPickup.ShowToast($"⚔️ Đã hạ {droneName}!");
+                }
+            }
+            else if (dropItemPrefab != null)
             {
                 Vector3 dropPos = new Vector3(transform.position.x, baseHoverY - 0.04f, transform.position.z);
                 Instantiate(dropItemPrefab, dropPos, Quaternion.identity);
