@@ -1197,17 +1197,17 @@ public class InventoryManager : MonoBehaviour
             if (playerHealth == null) playerHealth = FindAnyObjectByType<PlayerHealth>();
             if (playerHealth != null)
             {
-                if (playerHealth.currentPoison <= 0.1f)
+                if (playerHealth.currentPoison <= PlayerHealth.MinPoisonFloor + 0.1f)
                 {
                     GameAudioManager.PlayPuzzleError();
-                    ItemPickup.ShowToast("✨ Cơ thể đang sạch độc tố (0% Độc), chưa cần dùng Giải Độc!");
+                    ItemPickup.ShowToast($"🧪 Độc tố đang ở mức nền tối thiểu {Mathf.RoundToInt(PlayerHealth.MinPoisonFloor)}%, không thể giảm thêm!");
                     return;
                 }
 
                 playerHealth.ReducePoison(25f);
                 item.quantity--;
                 OnInventoryChanged(item.itemId, 1, false);
-                ItemPickup.ShowToast($"🧪 Đã dùng [Huyết Thanh Giải Độc]! (-25% Độc • Còn {Mathf.RoundToInt(playerHealth.currentPoison)}%)");
+                ItemPickup.ShowToast($"🧪 Đã dùng [Huyết Thanh Giải Độc]! Độc còn {Mathf.RoundToInt(playerHealth.currentPoison)}% ({playerHealth.GetRemainingLives()} mạng)");
 
                 if (item.quantity <= 0)
                 {
@@ -2806,11 +2806,10 @@ public class InventoryManager : MonoBehaviour
             }
             if (playerHealth == null)
                 playerHealth = GetComponent<PlayerHealth>() ?? GetComponentInParent<PlayerHealth>() ?? FindAnyObjectByType<PlayerHealth>();
-            if (playerHealth != null && g.shrinkDuration > 0f)
+            if (playerHealth != null)
             {
-                // shrinkDuration: nếu người chơi đang bị độc, tốc độ mất máu / độc nhẹ tỷ lệ nghịch mượt hoặc chuẩn theo config
-                playerHealth.passivePoisonPerSecond = Mathf.Clamp(100f / Mathf.Max(30f, g.shrinkDuration * 12f), 0f, 1.5f);
-                if (g.shrinkDuration >= 30f && playerHealth.passivePoisonPerSecond < 0.01f) playerHealth.passivePoisonPerSecond = 0f;
+                // Cơ chế độc mới: độc chỉ cộng +25% khi nhân vật chết, không tự tăng theo thời gian hay quái đánh
+                playerHealth.passivePoisonPerSecond = 0f;
             }
             if (!s_welcomeToastShown && !string.IsNullOrWhiteSpace(g.welcomeMessage))
             {

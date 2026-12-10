@@ -65,6 +65,8 @@ namespace ProjectShrink.Rendering
             SweepActiveSceneImmediate();
             yield return new WaitForSeconds(0.95f);
             SweepActiveSceneImmediate();
+            yield return new WaitForSeconds(1.8f);
+            SweepActiveSceneImmediate();
         }
 
         public static bool IsUrpActive()
@@ -147,8 +149,28 @@ namespace ProjectShrink.Rendering
                 for (int m = 0; m < mats.Length; m++)
                 {
                     Material mat = mats[m];
-                    if (mat != null && !IsShaderBrokenOrMismatched(mat.shader, urpActive))
+                    bool brokenShader = (mat == null || IsShaderBrokenOrMismatched(mat.shader, urpActive));
+
+                    // Cứu trường hợp vật liệu đã là URP/Lit nhưng bị mất kết nối _BaseMap (texture vẫn nằm ở _MainTex hoặc baseColorTexture)
+                    if (!brokenShader && urpActive && mat != null)
+                    {
+                        if (mat.HasProperty("_BaseMap") && mat.GetTexture("_BaseMap") == null)
+                        {
+                            Texture hiddenTex = null;
+                            if (mat.HasProperty("_MainTex")) hiddenTex = mat.GetTexture("_MainTex");
+                            if (hiddenTex == null && mat.HasProperty("baseColorTexture")) hiddenTex = mat.GetTexture("baseColorTexture");
+                            if (hiddenTex != null && !IsLikelyNormalMapName(hiddenTex.name))
+                            {
+                                Material fixedTexMat = new Material(mat);
+                                fixedTexMat.SetTexture("_BaseMap", hiddenTex);
+                                if (fixedTexMat.HasProperty("_BaseColor") && fixedTexMat.GetColor("_BaseColor").maxColorComponent < 0.08f)
+                                    fixedTexMat.SetColor("_BaseColor", Color.white);
+                                mats[m] = fixedTexMat;
+                                changed = true;
+                            }
+                        }
                         continue;
+                    }
 
                     Texture albedo = ExtractAlbedoTexture(mat);
                     Texture normal = ExtractNormalTexture(mat);
@@ -460,7 +482,10 @@ namespace ProjectShrink.Rendering
                     sn == "Standard (Specular setup)" ||
                     sn.StartsWith("Legacy Shaders/", StringComparison.OrdinalIgnoreCase) ||
                     sn.StartsWith("Mobile/", StringComparison.OrdinalIgnoreCase) ||
-                    sn.StartsWith("Autodesk", StringComparison.OrdinalIgnoreCase))
+                    sn.StartsWith("Autodesk", StringComparison.OrdinalIgnoreCase) ||
+                    sn.StartsWith("Nature/", StringComparison.OrdinalIgnoreCase) ||
+                    sn.StartsWith("Particles/", StringComparison.OrdinalIgnoreCase) ||
+                    sn.StartsWith("Unlit/", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }

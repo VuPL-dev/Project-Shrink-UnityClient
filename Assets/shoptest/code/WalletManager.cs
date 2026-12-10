@@ -526,6 +526,7 @@ namespace ProjectShrink.Shop
                 try
                 {
                     PlayerHealth.AddCoins(coinsReceived, showToast: false, recordRewardHistory: false);
+                    PlayerHealth.AddPaidCoins(coinsReceived);
                 }
                 catch (Exception ex)
                 {
