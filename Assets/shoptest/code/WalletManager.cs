@@ -25,6 +25,36 @@ namespace ProjectShrink.Shop
         public const string Refund = "REFUND";             // Hoàn tiền khi giao dịch lỗi
     }
 
+    public static class WalletTxSources
+    {
+        public const string Game = "GAME"; // Nạp QR / giao dịch trực tiếp trong Unity
+        public const string Web = "WEB";   // Nạp tiền trên Trang Web Top-Up
+
+        public static string Normalize(string rawSource, string txId = null, string description = null)
+        {
+            if (!string.IsNullOrWhiteSpace(rawSource))
+            {
+                string upper = rawSource.Trim().ToUpperInvariant();
+                if (upper == Web || upper == Game) return upper;
+            }
+            if (!string.IsNullOrWhiteSpace(txId) && txId.Trim().ToUpperInvariant().StartsWith("WEB"))
+            {
+                return Web;
+            }
+            if (!string.IsNullOrWhiteSpace(description))
+            {
+                string d = description.ToUpperInvariant();
+                if (d.Contains("[WEB]") || d.Contains("TỪ WEB") || d.Contains("TRÊN WEB")) return Web;
+            }
+            return Game;
+        }
+
+        public static string GetDisplayLabel(string source, string txId = null, string description = null)
+        {
+            return Normalize(source, txId, description) == Web ? "🌐 WEB" : "🎮 GAME";
+        }
+    }
+
     [Serializable]
     public class WalletTransactionRecord
     {
@@ -35,11 +65,26 @@ namespace ProjectShrink.Shop
         public string username;
         public string currency;      // "GOLD" | "COINS"
         public string type;          // WalletTxTypes.*
+        public string source;        // "WEB" | "GAME"
         public int delta;            // + tăng / - giảm
         public int balanceBefore;
         public int balanceAfter;
         public string description;
+        public string sourceCategory; // "MONSTER_KILL" | "BOSS_KILL" | "WORLD_PICKUP" | "QUEST_REWARD" | "TOPUP" | "EXCHANGE" | "SHOP_BUY" | "SHOP_SELL" | "ADMIN_ADJUST"
+        public string itemId;
+        public string itemName;
+        public int quantity;
+        public string shopId;
+        public string mapName;
         public bool syncedToServer;
+    }
+
+    [Serializable]
+    internal class WalletTxListResponse
+    {
+        public bool success;
+        public int count;
+        public List<WalletTransactionRecord> data;
     }
 
     [Serializable]
@@ -96,6 +141,7 @@ namespace ProjectShrink.Shop
 
         private string loadedAccountKey = "";
         private bool isMutating;
+        private bool openedWebTopUpRecently;
         private static int s_txSequence = 0;
 
         public IReadOnlyList<WalletTransactionRecord> AllTransactions => transactions;
@@ -155,6 +201,37 @@ namespace ProjectShrink.Shop
         private void OnEnable()
         {
             EnsureLedgerLoadedForCurrentAccount();
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (hasFocus && openedWebTopUpRecently && enableBackendSync)
+            {
+                openedWebTopUpRecently = false;
+                SyncPendingTransactionsAndPullBalance(msg =>
+                {
+                    Debug.Log($"[WalletManager] Tự đồng bộ sau khi nạp Web: {msg}");
+                });
+            }
+        }
+
+        /// <summary>
+        /// Mở Trang Nạp Tiền Web (http://localhost:3000/topup.html) và truyền sẵn userId/username/token từ Unity.
+        /// Khi người chơi quay lại cửa sổ Unity, hệ thống tự động đồng bộ các đơn nạp Web mới.
+        /// </summary>
+        public void OpenWebTopUpPage()
+        {
+            EnsureLedgerLoadedForCurrentAccount();
+            string uid = UnityWebRequest.EscapeURL(GetCurrentUserId());
+            string uname = UnityWebRequest.EscapeURL(GetCurrentUsername());
+            string url = $"{ApiConfig.WEB_TOPUP_URL}?userId={uid}&username={uname}";
+            if (AuthManager.Instance != null && !string.IsNullOrEmpty(AuthManager.Instance.CurrentToken))
+            {
+                url += "&token=" + UnityWebRequest.EscapeURL(AuthManager.Instance.CurrentToken);
+            }
+            openedWebTopUpRecently = true;
+            Application.OpenURL(url);
+            ItemPickup.ShowToast("🌐 Đã mở Trang Nạp Web! Nạp xong quay lại game sẽ tự cộng Đồng Vàng.");
         }
 
         private string GetCurrentAccountKey()
@@ -300,9 +377,9 @@ namespace ProjectShrink.Shop
         }
 
         // =====================================================================
-        // 1. NẠP TIỀN -> CỘNG VÀNG (CHỐNG TRÙNG LẶP ĐƠN HÀNG PAYOS)
+        // 1. NẠP TIỀN -> CỘNG VÀNG (CHỐNG TRÙNG LẶP ĐƠN HÀNG PAYOS — PHÂN BIỆT WEB / GAME)
         // =====================================================================
-        public bool RecordTopUpGold(int goldAmount, string orderTxId, string packageName, int priceVnd, out string errorMsg)
+        public bool RecordTopUpGold(int goldAmount, string orderTxId, string packageName, int priceVnd, out string errorMsg, string source = WalletTxSources.Game, bool alreadySyncedFromServer = false)
         {
             errorMsg = null;
             EnsureLedgerLoadedForCurrentAccount();
@@ -318,7 +395,11 @@ namespace ProjectShrink.Shop
                 return false;
             }
 
-            string cleanTxId = string.IsNullOrWhiteSpace(orderTxId) ? GenerateTxId("TOPUP") : orderTxId.Trim();
+            string normalizedSource = WalletTxSources.Normalize(source, orderTxId, packageName);
+            string cleanTxId = string.IsNullOrWhiteSpace(orderTxId)
+                ? GenerateTxId(normalizedSource == WalletTxSources.Web ? "WEB-TOPUP" : "GAME-TOPUP")
+                : orderTxId.Trim();
+
             if (IsTransactionAlreadyProcessed(cleanTxId))
             {
                 errorMsg = $"Giao dịch {cleanTxId} đã được cộng trước đó (chống trùng lặp).";
@@ -347,6 +428,11 @@ namespace ProjectShrink.Shop
                 int after = PlayerHealth.Gold;
 
                 string vndStr = priceVnd > 0 ? $" ({priceVnd:N0}đ)" : "";
+                string channelTag = normalizedSource == WalletTxSources.Web ? "[WEB]" : "[GAME]";
+                string desc = !string.IsNullOrWhiteSpace(packageName) && (packageName.StartsWith("[WEB]") || packageName.StartsWith("[GAME]"))
+                    ? packageName
+                    : $"{channelTag} Nạp {packageName}{vndStr}";
+
                 WalletTransactionRecord rec = AppendRecord(
                     txId: cleanTxId,
                     currency: WalletCurrencyType.Gold,
@@ -354,12 +440,18 @@ namespace ProjectShrink.Shop
                     delta: +goldAmount,
                     before: before,
                     after: after,
-                    description: $"Nạp {packageName}{vndStr}"
+                    description: desc,
+                    source: normalizedSource,
+                    synced: alreadySyncedFromServer,
+                    sourceCategory: "TOPUP"
                 );
 
                 SaveLedgerToDisk();
                 OnLedgerChanged?.Invoke();
-                TrySyncRecordToBackend(rec);
+                if (!alreadySyncedFromServer)
+                {
+                    TrySyncRecordToBackend(rec);
+                }
                 return true;
             }
             finally
@@ -434,6 +526,7 @@ namespace ProjectShrink.Shop
                 try
                 {
                     PlayerHealth.AddCoins(coinsReceived, showToast: false, recordRewardHistory: false);
+                    PlayerHealth.AddPaidCoins(coinsReceived);
                 }
                 catch (Exception ex)
                 {
@@ -454,7 +547,8 @@ namespace ProjectShrink.Shop
                     delta: -goldAmount,
                     before: goldBefore,
                     after: goldAfter,
-                    description: $"Quy đổi {goldAmount:N0} Vàng → +{coinsReceived:N0} Xu (tỷ giá 1:{rate})"
+                    description: $"Quy đổi {goldAmount:N0} Vàng → +{coinsReceived:N0} Xu (tỷ giá 1:{rate})",
+                    sourceCategory: "EXCHANGE"
                 );
 
                 WalletTransactionRecord coinRec = AppendRecord(
@@ -464,7 +558,8 @@ namespace ProjectShrink.Shop
                     delta: +coinsReceived,
                     before: coinsBefore,
                     after: coinsAfter,
-                    description: $"Nhận từ quy đổi {goldAmount:N0} Đồng Vàng (tỷ giá 1:{rate})"
+                    description: $"Nhận từ quy đổi {goldAmount:N0} Đồng Vàng (tỷ giá 1:{rate})",
+                    sourceCategory: "EXCHANGE"
                 );
 
                 SaveLedgerToDisk();
@@ -487,7 +582,15 @@ namespace ProjectShrink.Shop
         // =====================================================================
         // 3. MUA / BÁN SHOP & THƯỞNG XU (GHI SỔ PHÂN TÁCH VÀNG / XU)
         // =====================================================================
-        public bool TrySpendForShop(bool isGold, int price, string itemName, out string txId, out string errorMsg)
+        public bool TrySpendForShop(
+            bool isGold,
+            int price,
+            string itemName,
+            out string txId,
+            out string errorMsg,
+            string itemId = null,
+            int quantity = 1,
+            string shopId = null)
         {
             txId = null;
             errorMsg = null;
@@ -539,7 +642,12 @@ namespace ProjectShrink.Shop
                     delta: -price,
                     before: before,
                     after: after,
-                    description: $"{prefix}: {itemName}"
+                    description: $"{prefix}: {itemName}",
+                    sourceCategory: "SHOP_BUY",
+                    itemId: itemId,
+                    itemName: itemName,
+                    quantity: Mathf.Max(1, quantity),
+                    shopId: !string.IsNullOrEmpty(shopId) ? shopId : (isGold ? "vip_shop" : "nano_shop")
                 );
 
                 SaveLedgerToDisk();
@@ -581,7 +689,7 @@ namespace ProjectShrink.Shop
             TrySyncRecordToBackend(rec);
         }
 
-        public void RecordShopSellCoins(int coinsAmount, string itemName)
+        public void RecordShopSellCoins(int coinsAmount, string itemName, string itemId = null, int quantity = 1)
         {
             if (coinsAmount <= 0) return;
             EnsureLedgerLoadedForCurrentAccount();
@@ -600,7 +708,12 @@ namespace ProjectShrink.Shop
                 delta: +coinsAmount,
                 before: before,
                 after: after,
-                description: $"Bán vật phẩm: {itemName}"
+                description: $"Bán vật phẩm: {itemName}",
+                sourceCategory: "SHOP_SELL",
+                itemId: itemId,
+                itemName: itemName,
+                quantity: Mathf.Max(1, quantity),
+                shopId: "nano_shop"
             );
 
             SaveLedgerToDisk();
@@ -608,7 +721,7 @@ namespace ProjectShrink.Shop
             TrySyncRecordToBackend(rec);
         }
 
-        public void RecordExternalCoinReward(int coinsAmount, int balanceBefore, int balanceAfter, string sourceDesc)
+        public void RecordExternalCoinReward(int coinsAmount, int balanceBefore, int balanceAfter, string sourceDesc, string sourceCategory = null)
         {
             if (coinsAmount <= 0) return;
             EnsureLedgerLoadedForCurrentAccount();
@@ -623,7 +736,8 @@ namespace ProjectShrink.Shop
                 delta: +coinsAmount,
                 before: balanceBefore,
                 after: balanceAfter,
-                description: string.IsNullOrWhiteSpace(sourceDesc) ? "Nhận Xu từ chiến đấu / nhặt vật phẩm" : sourceDesc
+                description: string.IsNullOrWhiteSpace(sourceDesc) ? "Nhận Xu từ chiến đấu / nhặt vật phẩm" : sourceDesc,
+                sourceCategory: string.IsNullOrWhiteSpace(sourceCategory) ? "MONSTER_KILL" : sourceCategory
             );
 
             SaveLedgerToDisk();
@@ -632,9 +746,9 @@ namespace ProjectShrink.Shop
         }
 
         // =====================================================================
-        // 4. TRUY VẤN LỊCH SỬ GIAO DỊCH PHÂN TÁCH (VÀNG / XU)
+        // 4. TRUY VẤN LỊCH SỬ GIAO DỊCH PHÂN TÁCH (VÀNG / XU & KÊNH WEB / GAME)
         // =====================================================================
-        public List<WalletTransactionRecord> GetTransactionsByCurrency(WalletCurrencyType currency, string txTypeFilter = null)
+        public List<WalletTransactionRecord> GetTransactionsByCurrency(WalletCurrencyType currency, string txTypeFilter = null, string sourceFilter = null)
         {
             EnsureLedgerLoadedForCurrentAccount();
             string expectedCurrency = currency == WalletCurrencyType.Gold ? "GOLD" : "COINS";
@@ -646,6 +760,11 @@ namespace ProjectShrink.Shop
                 if (rec == null) continue;
                 if (!string.Equals(rec.currency, expectedCurrency, StringComparison.OrdinalIgnoreCase)) continue;
                 if (!string.IsNullOrEmpty(txTypeFilter) && !string.Equals(rec.type, txTypeFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(sourceFilter))
+                {
+                    string recSrc = WalletTxSources.Normalize(rec.source, rec.txId, rec.description);
+                    if (!string.Equals(recSrc, sourceFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                }
                 result.Add(rec);
             }
 
@@ -677,13 +796,24 @@ namespace ProjectShrink.Shop
         }
 
         // =====================================================================
-        // 5. ĐỒNG BỘ BACKEND (CHO WEB & ADMIN)
+        // 5. ĐỒNG BỘ BACKEND (CHO WEB & ADMIN — HỖ TRỢ CẢ JWT VÀ GUEST)
         // =====================================================================
+        private void AttachIdentityHeaders(UnityWebRequest req)
+        {
+            if (req == null) return;
+            if (AuthManager.Instance != null && !string.IsNullOrEmpty(AuthManager.Instance.CurrentToken))
+            {
+                req.SetRequestHeader("Authorization", "Bearer " + AuthManager.Instance.CurrentToken);
+            }
+            req.SetRequestHeader("x-user-id", GetCurrentUserId());
+            req.SetRequestHeader("x-username", GetCurrentUsername());
+        }
+
         public void SyncPendingTransactionsAndPullBalance(Action<string> onDone = null)
         {
-            if (!enableBackendSync || AuthManager.Instance == null || !AuthManager.Instance.IsLoggedIn)
+            if (!enableBackendSync)
             {
-                onDone?.Invoke("Chưa đăng nhập tài khoản Server — dữ liệu đang lưu an toàn cục bộ (JSON).");
+                onDone?.Invoke("Chế độ đồng bộ Server đang tắt — dữ liệu đang lưu cục bộ (JSON).");
                 return;
             }
 
@@ -692,66 +822,112 @@ namespace ProjectShrink.Shop
 
         private IEnumerator SyncAllRoutine(Action<string> onDone)
         {
+            EnsureLedgerLoadedForCurrentAccount();
+
+            // 1. Đẩy các giao dịch phát sinh trong GAME chưa đồng bộ lên Server (để Trang Web hiển thị nhãn 🎮 TRONG GAME)
             int pushed = 0;
             for (int i = transactions.Count - 1; i >= 0; i--)
             {
                 WalletTransactionRecord rec = transactions[i];
                 if (rec == null || rec.syncedToServer) continue;
+                if (string.IsNullOrWhiteSpace(rec.source))
+                {
+                    rec.source = WalletTxSources.Normalize(rec.source, rec.txId, rec.description);
+                }
                 yield return StartCoroutine(PostTransactionRoutine(rec, ok => { if (ok) pushed++; }));
             }
 
-            bool pulledBalance = false;
-            using (UnityWebRequest req = UnityWebRequest.Get(ApiConfig.WALLET_GET))
+            // 2. Kéo danh sách giao dịch từ Server để nhận các đơn NẠP TRÊN WEB (nhãn 🌐 WEB)
+            int pulledWebTopUps = 0;
+            int pulledWebGold = 0;
+            bool serverReachable = false;
+
+            string listUrl = $"{ApiConfig.WALLET_TRANSACTIONS}?userId={UnityWebRequest.EscapeURL(GetCurrentUserId())}";
+            using (UnityWebRequest req = UnityWebRequest.Get(listUrl))
             {
-                req.SetRequestHeader("Authorization", "Bearer " + AuthManager.Instance.CurrentToken);
+                AttachIdentityHeaders(req);
                 req.timeout = 8;
                 yield return req.SendWebRequest();
 
                 if (req.result == UnityWebRequest.Result.Success)
                 {
-                    ApiResponse<WalletBalanceSyncDto> resp = JsonUtility.FromJson<ApiResponse<WalletBalanceSyncDto>>(req.downloadHandler.text);
+                    serverReachable = true;
+                    WalletTxListResponse resp = JsonUtility.FromJson<WalletTxListResponse>(req.downloadHandler.text);
                     if (resp != null && resp.success && resp.data != null)
                     {
-                        if (resp.data.gold > PlayerHealth.Gold)
+                        // Duyệt từ cũ -> mới để số dư hiển thị theo đúng thứ tự thời gian
+                        for (int i = resp.data.Count - 1; i >= 0; i--)
                         {
-                            int diff = resp.data.gold - PlayerHealth.Gold;
-                            RecordTopUpGold(diff, GenerateTxId("WEB-SYNC"), "Đồng bộ Vàng nạp từ Web", 0, out _);
+                            WalletTransactionRecord srvTx = resp.data[i];
+                            if (srvTx == null || string.IsNullOrWhiteSpace(srvTx.txId)) continue;
+                            if (IsTransactionAlreadyProcessed(srvTx.txId)) continue;
+
+                            string src = WalletTxSources.Normalize(srvTx.source, srvTx.txId, srvTx.description);
+                            if (string.Equals(srvTx.currency, "GOLD", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(srvTx.type, WalletTxTypes.TopUp, StringComparison.OrdinalIgnoreCase)
+                                && srvTx.delta > 0)
+                            {
+                                string desc = !string.IsNullOrWhiteSpace(srvTx.description)
+                                    ? srvTx.description
+                                    : (src == WalletTxSources.Web ? "[WEB] Nạp Đồng Vàng trên Web" : "[GAME] Nạp Đồng Vàng");
+
+                                if (RecordTopUpGold(srvTx.delta, srvTx.txId, desc, 0, out _, source: src, alreadySyncedFromServer: true))
+                                {
+                                    pulledWebTopUps++;
+                                    pulledWebGold += srvTx.delta;
+                                }
+                            }
                         }
-                        pulledBalance = true;
                     }
                 }
             }
 
             SaveLedgerToDisk();
             OnLedgerChanged?.Invoke();
-            onDone?.Invoke(pulledBalance
-                ? $"Đã đồng bộ Ví & gửi {pushed} giao dịch lên Server!"
-                : $"Server chưa mở API ví (đã lưu {transactions.Count} giao dịch an toàn tại máy).");
+
+            if (pulledWebGold > 0)
+            {
+                GameAudioManager.PlayItemPickup();
+                ItemPickup.ShowToast($"🌐 Nhận +{pulledWebGold:N0} Đồng Vàng nạp từ Web ({pulledWebTopUps} đơn)!");
+            }
+
+            if (serverReachable)
+            {
+                onDone?.Invoke(pulledWebTopUps > 0
+                    ? $"✔ Đồng bộ thành công! Nhận +{pulledWebGold:N0} Vàng từ Web ({pulledWebTopUps} đơn), đẩy {pushed} GD."
+                    : $"✔ Đã đồng bộ Ví với Web Server (đẩy {pushed} GD mới).");
+            }
+            else
+            {
+                onDone?.Invoke($"⚠ Không kết nối được Web Server tại {ApiConfig.BASE_URL} (đã lưu {transactions.Count} GD tại máy).");
+            }
         }
 
         private void TrySyncRecordToBackend(WalletTransactionRecord rec)
         {
             if (!enableBackendSync || rec == null) return;
-            if (AuthManager.Instance == null || !AuthManager.Instance.IsLoggedIn) return;
             StartCoroutine(PostTransactionRoutine(rec, null));
         }
 
         private void TrySyncExchangeToBackend(string txId, int goldAmount, int rate, int coinsReceived)
         {
             if (!enableBackendSync) return;
-            if (AuthManager.Instance == null || !AuthManager.Instance.IsLoggedIn) return;
             StartCoroutine(PostExchangeRoutine(txId, goldAmount, rate, coinsReceived));
         }
 
         private IEnumerator PostTransactionRoutine(WalletTransactionRecord rec, Action<bool> onComplete)
         {
+            if (string.IsNullOrWhiteSpace(rec.source))
+            {
+                rec.source = WalletTxSources.Normalize(rec.source, rec.txId, rec.description);
+            }
             string json = JsonUtility.ToJson(rec);
             using (UnityWebRequest req = new UnityWebRequest(ApiConfig.WALLET_TRANSACTIONS, "POST"))
             {
                 req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(json));
                 req.downloadHandler = new DownloadHandlerBuffer();
                 req.SetRequestHeader("Content-Type", "application/json");
-                req.SetRequestHeader("Authorization", "Bearer " + AuthManager.Instance.CurrentToken);
+                AttachIdentityHeaders(req);
                 req.timeout = 8;
 
                 yield return req.SendWebRequest();
@@ -780,7 +956,7 @@ namespace ProjectShrink.Shop
                 req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(json));
                 req.downloadHandler = new DownloadHandlerBuffer();
                 req.SetRequestHeader("Content-Type", "application/json");
-                req.SetRequestHeader("Authorization", "Bearer " + AuthManager.Instance.CurrentToken);
+                AttachIdentityHeaders(req);
                 req.timeout = 8;
                 yield return req.SendWebRequest();
             }
@@ -788,9 +964,13 @@ namespace ProjectShrink.Shop
 
         private WalletTransactionRecord AppendRecord(
             string txId, WalletCurrencyType currency, string txType,
-            int delta, int before, int after, string description)
+            int delta, int before, int after, string description,
+            string source = WalletTxSources.Game, bool synced = false,
+            string sourceCategory = null, string itemId = null, string itemName = null,
+            int quantity = 0, string shopId = null)
         {
             DateTime now = DateTime.Now;
+            string activeMap = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             WalletTransactionRecord rec = new WalletTransactionRecord
             {
                 txId = txId,
@@ -800,11 +980,18 @@ namespace ProjectShrink.Shop
                 username = GetCurrentUsername(),
                 currency = currency == WalletCurrencyType.Gold ? "GOLD" : "COINS",
                 type = txType,
+                source = WalletTxSources.Normalize(source, txId, description),
                 delta = delta,
                 balanceBefore = before,
                 balanceAfter = after,
                 description = description,
-                syncedToServer = false
+                sourceCategory = sourceCategory ?? "",
+                itemId = itemId ?? "",
+                itemName = itemName ?? "",
+                quantity = quantity > 0 ? quantity : 1,
+                shopId = shopId ?? "",
+                mapName = activeMap ?? "",
+                syncedToServer = synced
             };
 
             transactions.Insert(0, rec);

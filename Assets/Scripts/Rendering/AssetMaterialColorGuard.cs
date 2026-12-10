@@ -65,6 +65,8 @@ namespace ProjectShrink.Rendering
             SweepActiveSceneImmediate();
             yield return new WaitForSeconds(0.95f);
             SweepActiveSceneImmediate();
+            yield return new WaitForSeconds(1.8f);
+            SweepActiveSceneImmediate();
         }
 
         public static bool IsUrpActive()
@@ -110,6 +112,86 @@ namespace ProjectShrink.Rendering
             for (int i = 0; i < npcs.Length; i++)
             {
                 if (npcs[i] != null) EnsureNpcColored(npcs[i]);
+            }
+
+            // Quét toàn bộ Renderer môi trường / vật thể khác trong Scene để cứu mọi vật liệu bị tím (Error/Standard-in-URP) hoặc bị null
+            RescueAllSceneBrokenOrNullMaterials();
+        }
+
+        public static void RescueAllSceneBrokenOrNullMaterials()
+        {
+            Shader targetShader = ResolveActiveLitShader();
+            if (targetShader == null) return;
+
+            bool urpActive = IsUrpActive();
+            Renderer[] allRenderers = FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            for (int i = 0; i < allRenderers.Length; i++)
+            {
+                Renderer r = allRenderers[i];
+                if (!IsMeshSurfaceRenderer(r)) continue;
+
+                // Bỏ qua SkinnedMeshRenderer không có Mesh (tránh lỗi)
+                if (r is SkinnedMeshRenderer smr && smr.sharedMesh == null) continue;
+                if (r is MeshRenderer)
+                {
+                    MeshFilter mf = r.GetComponent<MeshFilter>();
+                    if (mf != null && mf.sharedMesh == null) continue;
+                }
+
+                Material[] mats = r.sharedMaterials;
+                if (mats == null || mats.Length == 0)
+                {
+                    r.sharedMaterial = BuildCleanLitMaterial(targetShader, new Color(0.75f, 0.77f, 0.80f, 1f), null, null, null);
+                    continue;
+                }
+
+                bool changed = false;
+                for (int m = 0; m < mats.Length; m++)
+                {
+                    Material mat = mats[m];
+                    bool brokenShader = (mat == null || IsShaderBrokenOrMismatched(mat.shader, urpActive));
+
+                    // Cứu trường hợp vật liệu đã là URP/Lit nhưng bị mất kết nối _BaseMap (texture vẫn nằm ở _MainTex hoặc baseColorTexture)
+                    if (!brokenShader && urpActive && mat != null)
+                    {
+                        if (mat.HasProperty("_BaseMap") && mat.GetTexture("_BaseMap") == null)
+                        {
+                            Texture hiddenTex = null;
+                            if (mat.HasProperty("_MainTex")) hiddenTex = mat.GetTexture("_MainTex");
+                            if (hiddenTex == null && mat.HasProperty("baseColorTexture")) hiddenTex = mat.GetTexture("baseColorTexture");
+                            if (hiddenTex != null && !IsLikelyNormalMapName(hiddenTex.name))
+                            {
+                                Material fixedTexMat = new Material(mat);
+                                fixedTexMat.SetTexture("_BaseMap", hiddenTex);
+                                if (fixedTexMat.HasProperty("_BaseColor") && fixedTexMat.GetColor("_BaseColor").maxColorComponent < 0.08f)
+                                    fixedTexMat.SetColor("_BaseColor", Color.white);
+                                mats[m] = fixedTexMat;
+                                changed = true;
+                            }
+                        }
+                        continue;
+                    }
+
+                    Texture albedo = ExtractAlbedoTexture(mat);
+                    Texture normal = ExtractNormalTexture(mat);
+                    Color col = ExtractColor(mat, new Color(0.75f, 0.77f, 0.80f, 1f));
+                    if (albedo != null && col.maxColorComponent < 0.1f) col = Color.white;
+
+                    Material rescued = BuildCleanLitMaterial(targetShader, col, albedo, normal, null);
+                    rescued.name = (mat != null ? mat.name : r.gameObject.name) + "_UrpRescued";
+                    if (mat != null && (mat.renderQueue >= 2900 || col.a < 0.92f))
+                    {
+                        ConfigureTransparentMaterial(rescued, col);
+                    }
+
+                    mats[m] = rescued;
+                    changed = true;
+                }
+
+                if (changed)
+                {
+                    r.sharedMaterials = mats;
+                }
             }
         }
 
@@ -400,7 +482,10 @@ namespace ProjectShrink.Rendering
                     sn == "Standard (Specular setup)" ||
                     sn.StartsWith("Legacy Shaders/", StringComparison.OrdinalIgnoreCase) ||
                     sn.StartsWith("Mobile/", StringComparison.OrdinalIgnoreCase) ||
-                    sn.StartsWith("Autodesk", StringComparison.OrdinalIgnoreCase))
+                    sn.StartsWith("Autodesk", StringComparison.OrdinalIgnoreCase) ||
+                    sn.StartsWith("Nature/", StringComparison.OrdinalIgnoreCase) ||
+                    sn.StartsWith("Particles/", StringComparison.OrdinalIgnoreCase) ||
+                    sn.StartsWith("Unlit/", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -456,13 +541,27 @@ namespace ProjectShrink.Rendering
                 Texture t = mat.GetTexture("_MainTex");
                 if (t != null) return t;
             }
+            if (mat.HasProperty("baseColorTexture"))
+            {
+                Texture t = mat.GetTexture("baseColorTexture");
+                if (t != null) return t;
+            }
             return null;
         }
 
         private static Texture ExtractNormalTexture(Material mat)
         {
             if (mat == null) return null;
-            if (mat.HasProperty("_BumpMap")) return mat.GetTexture("_BumpMap");
+            if (mat.HasProperty("_BumpMap"))
+            {
+                Texture t = mat.GetTexture("_BumpMap");
+                if (t != null) return t;
+            }
+            if (mat.HasProperty("normalTexture"))
+            {
+                Texture t = mat.GetTexture("normalTexture");
+                if (t != null) return t;
+            }
             return null;
         }
 
@@ -471,6 +570,7 @@ namespace ProjectShrink.Rendering
             if (mat == null) return fallback;
             if (mat.HasProperty("_BaseColor")) return mat.GetColor("_BaseColor");
             if (mat.HasProperty("_Color")) return mat.GetColor("_Color");
+            if (mat.HasProperty("baseColorFactor")) return mat.GetColor("baseColorFactor");
             return fallback;
         }
 

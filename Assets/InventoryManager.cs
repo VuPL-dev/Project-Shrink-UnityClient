@@ -631,6 +631,24 @@ public class InventoryManager : MonoBehaviour
         if (equippedHammerObject != null) Destroy(equippedHammerObject);
         if (equippedTorchObject != null) Destroy(equippedTorchObject);
         if (equippedBackpackObject != null) Destroy(equippedBackpackObject);
+        if (Instance == this) Instance = null;
+    }
+
+    public static void ClearForFullRestart()
+    {
+        if (Instance == null) return;
+        Instance.isInventoryOpen = false;
+        Instance.isCraftingOpen = false;
+        Instance.isSpearEquipped = false;
+        Instance.isHammerEquipped = false;
+        Instance.isTorchEquipped = false;
+        Instance.isBackpackEquipped = false;
+        Instance.items.Clear();
+        if (Instance.equippedSpearObject != null) Destroy(Instance.equippedSpearObject);
+        if (Instance.equippedHammerObject != null) Destroy(Instance.equippedHammerObject);
+        if (Instance.equippedTorchObject != null) Destroy(Instance.equippedTorchObject);
+        if (Instance.equippedBackpackObject != null) Destroy(Instance.equippedBackpackObject);
+        Instance = null;
     }
 
     void Start()
@@ -723,7 +741,8 @@ public class InventoryManager : MonoBehaviour
 
     void Update()
     {
-        if ((ProjectShrink.Shop.ShopManager.Instance != null && ProjectShrink.Shop.ShopManager.Instance.IsShopOpen)
+        if (PlayerHealth.IsPlayerDownOrGameOver
+            || (ProjectShrink.Shop.ShopManager.Instance != null && ProjectShrink.Shop.ShopManager.Instance.IsShopOpen)
             || ProjectShrink.Shop.ShopNpcInteractable.IsAnyDialogueOpen
             || ProjectShrink.Shop.WalletHistoryAndExchangeUI.IsWalletOpen)
         {
@@ -1178,17 +1197,17 @@ public class InventoryManager : MonoBehaviour
             if (playerHealth == null) playerHealth = FindAnyObjectByType<PlayerHealth>();
             if (playerHealth != null)
             {
-                if (playerHealth.currentPoison <= 0.1f)
+                if (playerHealth.currentPoison <= PlayerHealth.MinPoisonFloor + 0.1f)
                 {
                     GameAudioManager.PlayPuzzleError();
-                    ItemPickup.ShowToast("✨ Cơ thể đang sạch độc tố (0% Độc), chưa cần dùng Giải Độc!");
+                    ItemPickup.ShowToast($"🧪 Độc tố đang ở mức nền tối thiểu {Mathf.RoundToInt(PlayerHealth.MinPoisonFloor)}%, không thể giảm thêm!");
                     return;
                 }
 
                 playerHealth.ReducePoison(25f);
                 item.quantity--;
                 OnInventoryChanged(item.itemId, 1, false);
-                ItemPickup.ShowToast($"🧪 Đã dùng [Huyết Thanh Giải Độc]! (-25% Độc • Còn {Mathf.RoundToInt(playerHealth.currentPoison)}%)");
+                ItemPickup.ShowToast($"🧪 Đã dùng [Huyết Thanh Giải Độc]! Độc còn {Mathf.RoundToInt(playerHealth.currentPoison)}% ({playerHealth.GetRemainingLives()} mạng)");
 
                 if (item.quantity <= 0)
                 {
@@ -1955,14 +1974,18 @@ public class InventoryManager : MonoBehaviour
             Rect coinPill = new Rect(shopBox.x + 8f, shopBox.y + 8f, halfW, 24f);
             Rect goldPill = new Rect(shopBox.x + 16f + halfW, shopBox.y + 8f, halfW, 24f);
 
-            GUI.color = new Color(0.18f, 0.15f, 0.06f, 0.95f);
+            GUI.color = new Color(0.14f, 0.18f, 0.24f, 0.95f);
             GUI.DrawTexture(coinPill, Texture2D.whiteTexture);
-            GUI.color = new Color(0.20f, 0.14f, 0.05f, 0.95f);
+            GUI.color = new Color(0.22f, 0.16f, 0.04f, 0.95f);
             GUI.DrawTexture(goldPill, Texture2D.whiteTexture);
             GUI.color = Color.white;
 
-            GUI.Label(coinPill, $"🪙 {PlayerHealth.Coins:N0} XU", s_craftHeaderStyle);
+            Color prevHeaderColor = s_craftHeaderStyle.normal.textColor;
+            s_craftHeaderStyle.normal.textColor = new Color(0.88f, 0.92f, 0.98f, 1f);
+            GUI.Label(coinPill, $"⚪ {PlayerHealth.Coins:N0} XU", s_craftHeaderStyle);
+            s_craftHeaderStyle.normal.textColor = new Color(1f, 0.85f, 0.25f, 1f);
             GUI.Label(goldPill, $"👑 {PlayerHealth.Gold:N0} VÀNG", s_craftHeaderStyle);
+            s_craftHeaderStyle.normal.textColor = prevHeaderColor;
 
             GUIStyle softHint = new GUIStyle(s_hudKeyStyle)
             {
@@ -2095,7 +2118,7 @@ public class InventoryManager : MonoBehaviour
             return;
         }
 
-        if (PlayerHealth.TrySpendCoins(costCoins))
+        if (ProjectShrink.Shop.WalletManager.EnsureInstance().TrySpendForShop(false, costCoins, displayLabel, out string spendTxId, out string spendErr, itemId, 1, "nano_shop"))
         {
             if (prodEntry != null && prodEntry.stockCount > 0)
             {
@@ -2109,15 +2132,22 @@ public class InventoryManager : MonoBehaviour
             string token = GetActiveAuthToken();
             if (syncWithDatabase && !string.IsNullOrEmpty(token))
             {
-                StartCoroutine(SendShopPurchaseToBackendRoutine(itemId, 1, token));
+                StartCoroutine(SendShopPurchaseToBackendRoutine(itemId, 1, token, spendTxId));
             }
+        }
+        else if (!string.IsNullOrEmpty(spendErr))
+        {
+            GameAudioManager.PlayPuzzleError();
+            ItemPickup.ShowToast($"⚠️ {spendErr}");
         }
     }
 
-    IEnumerator SendShopPurchaseToBackendRoutine(string itemId, int quantity, string token)
+    IEnumerator SendShopPurchaseToBackendRoutine(string itemId, int quantity, string token, string spendTxId = null)
     {
         string url = $"{apiBaseUrl}/api/shops/buy";
-        string json = $"{{\"npcId\":\"nano_shop\",\"itemId\":\"{itemId}\",\"quantity\":{quantity},\"allowLocalWallet\":true}}";
+        string activeMap = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+        string txField = !string.IsNullOrEmpty(spendTxId) ? $",\"txId\":\"{spendTxId}\"" : "";
+        string json = $"{{\"npcId\":\"nano_shop\",\"itemId\":\"{itemId}\",\"quantity\":{quantity},\"mapName\":\"{activeMap}\",\"allowLocalWallet\":true{txField}}}";
         byte[] body = Encoding.UTF8.GetBytes(json);
 
         using (UnityWebRequest req = new UnityWebRequest(url, "POST"))
@@ -2776,11 +2806,10 @@ public class InventoryManager : MonoBehaviour
             }
             if (playerHealth == null)
                 playerHealth = GetComponent<PlayerHealth>() ?? GetComponentInParent<PlayerHealth>() ?? FindAnyObjectByType<PlayerHealth>();
-            if (playerHealth != null && g.shrinkDuration > 0f)
+            if (playerHealth != null)
             {
-                // shrinkDuration: nếu người chơi đang bị độc, tốc độ mất máu / độc nhẹ tỷ lệ nghịch mượt hoặc chuẩn theo config
-                playerHealth.passivePoisonPerSecond = Mathf.Clamp(100f / Mathf.Max(30f, g.shrinkDuration * 12f), 0f, 1.5f);
-                if (g.shrinkDuration >= 30f && playerHealth.passivePoisonPerSecond < 0.01f) playerHealth.passivePoisonPerSecond = 0f;
+                // Cơ chế độc mới: độc chỉ cộng +25% khi nhân vật chết, không tự tăng theo thời gian hay quái đánh
+                playerHealth.passivePoisonPerSecond = 0f;
             }
             if (!s_welcomeToastShown && !string.IsNullOrWhiteSpace(g.welcomeMessage))
             {
