@@ -712,23 +712,24 @@ namespace ProjectShrink.Ending
         }
 
         // =========================================================================
-        // HUD ĐỒNG HỒ ĐẾM NGƯỢC XUYÊN SUỐT 7 MAP (GIỮA PHÍA TRÊN MÀN HÌNH)
+        // HUD ĐỒNG HỒ ĐẾM NGƯỢC XUYÊN SUỐT 7 MAP (GÓC DƯỚI TRÁI — NGAY TRÊN NÚT CHỌN MAP)
         // =========================================================================
         private void OnGUI()
         {
             if (!showCountdownHud || !hasActiveRun || hasFinalizedCurrentRun) return;
             if (currentMapNumber < 1 || currentMapNumber > 7) return;
             if (PlayerHealth.IsPlayerDownOrGameOver) return;
+            if (PlayerController.IsInputLockedByUI) return;
             if (EndingManager.Instance != null && EndingManager.Instance.IsEndingActive) return;
             if (InGameSettingsMenu.IsMenuOpen || RunHistoryUI.IsHistoryOpen) return;
 
-            Matrix4x4 prevMatrix = GameHudTheme.BeginScaledGui(out float vW, out float _);
+            Matrix4x4 prevMatrix = GameHudTheme.BeginScaledGui(out float _, out float vH);
 
             if (hudTimerStyle == null)
             {
                 hudTimerStyle = new GUIStyle(GUI.skin.label)
                 {
-                    fontSize = 13,
+                    fontSize = 12,
                     fontStyle = FontStyle.Bold,
                     alignment = TextAnchor.MiddleCenter
                 };
@@ -743,10 +744,11 @@ namespace ProjectShrink.Ending
                 };
             }
 
-            float boxW = 216f;
+            // Canh thẳng mép trái/phải đúng bằng nút [MAP X/7 • [M] Chọn Map] (x=12, w=204, y=vH-36) và nằm ngay phía trên 6px
+            float boxW = 204f;
             float boxH = 32f;
-            float bx = (vW - boxW) * 0.5f;
-            float by = 48f;
+            float bx = 12f;
+            float by = vH - 74f;
 
             bool isCritical = remainingCountdownSeconds <= 60f;
             bool isWarning = !isCritical && remainingCountdownSeconds <= 300f;
@@ -765,9 +767,9 @@ namespace ProjectShrink.Ending
             hudTimerStyle.normal.textColor = accent;
             hudSubStyle.normal.textColor = GameHudTheme.TextMuted;
 
-            GUI.Label(new Rect(bx + 6f, by + 2f, boxW - 12f, 17f),
+            GUI.Label(new Rect(bx + 6f, by + 2f, boxW - 12f, 16f),
                 $"⏱ CÒN LẠI: {FormatDuration(remainingCountdownSeconds)}", hudTimerStyle);
-            GUI.Label(new Rect(bx + 6f, by + 17f, boxW - 12f, 15f),
+            GUI.Label(new Rect(bx + 6f, by + 16f, boxW - 12f, 14f),
                 $"Map {currentMapNumber}: {FormatDuration(currentMapSec)}  •  Tổng: {FormatDuration(activeTotalSeconds)}", hudSubStyle);
 
             GUI.matrix = prevMatrix;
