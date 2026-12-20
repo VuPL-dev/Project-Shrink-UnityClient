@@ -17,6 +17,8 @@ public class PlayerHealth : MonoBehaviour
     public static bool IsPoisonGameOver { get; private set; } = false;
     public static bool IsWaitingForRespawn { get; private set; } = false;
     public static bool IsPlayerDownOrGameOver => IsWaitingForRespawn || IsPoisonGameOver;
+    public static bool usedAntidote { get; private set; } = false;
+    public static bool UsedAntidote => usedAntidote;
     public static event Action<int> OnCoinsChanged;
     public static event Action<int> OnGoldChanged;
 
@@ -64,6 +66,7 @@ public class PlayerHealth : MonoBehaviour
     private const string GoldPrefKeyPrefix = "PLAYER_VIP_GOLD_BALANCE_";
     private const string CoinsPrefKeyPrefix = "PLAYER_NANO_COINS_BALANCE_";
     private const string PaidCoinsPrefKeyPrefix = "PLAYER_PAID_COINS_BALANCE_";
+    private const string UsedAntidotePrefKeyPrefix = "PLAYER_USED_GIANT_ANTIDOTE_";
     private static bool s_sessionInitialized = false;
     private static float s_savedPoison = MinPoisonFloor;
     private static int s_savedRespawnCount = 0;
@@ -87,13 +90,35 @@ public class PlayerHealth : MonoBehaviour
         s_deathPenaltyAppliedForCurrentGameOver = false;
         s_lastDeathLostFreeCoins = 0;
         IsPoisonGameOver = false;
+        IsTimeoutGameOver = false;
         IsWaitingForRespawn = false;
+        usedAntidote = false;
+    }
+
+    public static void SetUsedAntidote(bool value)
+    {
+        usedAntidote = value;
+        string key = UsedAntidotePrefKeyPrefix + GetWalletAccountSuffix();
+        PlayerPrefs.SetInt(key, value ? 1 : 0);
+        PlayerPrefs.SetInt("PS_USED_ANTIDOTE_GIANT", value ? 1 : 0);
+        PlayerPrefs.Save();
+    }
+
+    public static void LoadUsedAntidoteState()
+    {
+        string key = UsedAntidotePrefKeyPrefix + GetWalletAccountSuffix();
+        if (PlayerPrefs.HasKey(key))
+            usedAntidote = PlayerPrefs.GetInt(key, 0) == 1;
+        else
+            usedAntidote = PlayerPrefs.GetInt("PS_USED_ANTIDOTE_GIANT", 0) == 1;
     }
 
     public static void ResetRunPoisonState()
     {
         IsPoisonGameOver = false;
+        IsTimeoutGameOver = false;
         IsWaitingForRespawn = false;
+        SetUsedAntidote(false);
         s_deathPenaltyAppliedForCurrentGameOver = false;
         s_lastDeathLostFreeCoins = 0;
         s_sessionInitialized = true;
@@ -234,6 +259,7 @@ public class PlayerHealth : MonoBehaviour
 
     private int lastCachedPoisonPct = -1;
     private int lastCachedRemainingLives = -1;
+    private bool lastCachedAntidoteState = false;
     private string cachedPoisonString = "☠ ĐỘC TỐ  25% / 100%  (3 MẠNG)";
 
     private int lastCachedCoins = -1;
@@ -245,8 +271,9 @@ public class PlayerHealth : MonoBehaviour
     public int GetRemainingLives()
     {
         if (IsPoisonGameOver || currentPoison >= maxPoison - 0.001f) return 0;
+        if (usedAntidote) return 3;
         float step = poisonPerRespawn > 0.01f ? poisonPerRespawn : DefaultPoisonPerRespawn;
-        return Mathf.Max(1, Mathf.CeilToInt((maxPoison - currentPoison - 0.001f) / step));
+        return Mathf.Clamp(Mathf.CeilToInt((maxPoison - currentPoison - 0.001f) / step), 1, 3);
     }
 
     void Awake()
@@ -276,7 +303,16 @@ public class PlayerHealth : MonoBehaviour
         }
 
         EnsureWalletLoaded(startingCoins, startingGold);
-        currentPoison = Mathf.Clamp(s_savedPoison, MinPoisonFloor, maxPoison);
+        LoadUsedAntidoteState();
+        if (usedAntidote)
+        {
+            s_savedPoison = 0f;
+            currentPoison = 0f;
+        }
+        else
+        {
+            currentPoison = Mathf.Clamp(s_savedPoison, MinPoisonFloor, maxPoison);
+        }
         respawnCount = Mathf.Max(0, s_savedRespawnCount);
         currentCoins = Mathf.Max(0, s_savedCoins);
         currentGold = Mathf.Max(0, s_savedGold);
@@ -305,7 +341,16 @@ public class PlayerHealth : MonoBehaviour
         }
 
         EnsureWalletLoaded(startingCoins, startingGold);
-        currentPoison = Mathf.Clamp(s_savedPoison, MinPoisonFloor, maxPoison);
+        LoadUsedAntidoteState();
+        if (usedAntidote)
+        {
+            s_savedPoison = 0f;
+            currentPoison = 0f;
+        }
+        else
+        {
+            currentPoison = Mathf.Clamp(s_savedPoison, MinPoisonFloor, maxPoison);
+        }
         respawnCount = Mathf.Max(0, s_savedRespawnCount);
         currentCoins = Mathf.Max(0, s_savedCoins);
         currentGold = Mathf.Max(0, s_savedGold);
@@ -336,7 +381,16 @@ public class PlayerHealth : MonoBehaviour
             displayedFill = 1f;
         }
         EnsureWalletLoaded(startingCoins, startingGold);
-        currentPoison = Mathf.Clamp(s_savedPoison, MinPoisonFloor, maxPoison);
+        LoadUsedAntidoteState();
+        if (usedAntidote)
+        {
+            s_savedPoison = 0f;
+            currentPoison = 0f;
+        }
+        else
+        {
+            currentPoison = Mathf.Clamp(s_savedPoison, MinPoisonFloor, maxPoison);
+        }
         respawnCount = Mathf.Max(0, s_savedRespawnCount);
         currentCoins = Mathf.Max(0, s_savedCoins);
         currentGold = Mathf.Max(0, s_savedGold);
@@ -367,7 +421,7 @@ public class PlayerHealth : MonoBehaviour
         // Xử lý phím tắt [R] khi đã Thua Cuộc (hết mạng, Độc 100%) -> Chơi lại từ đầu (Map 1)
         if (IsPoisonGameOver)
         {
-            if (InputCompat.GetKeyDown(KeyCode.R))
+            if (InputCompat.GetKeyDown(KeyCode.R) && !ProjectShrink.Ending.RunHistoryUI.IsHistoryOpen)
             {
                 RestartFromMap1AfterGameOver();
             }
@@ -402,7 +456,11 @@ public class PlayerHealth : MonoBehaviour
         {
             if (InputCompat.GetKeyDown(KeyCode.U))
             {
-                if (currentPoison <= MinPoisonFloor + 0.001f)
+                if (usedAntidote)
+                {
+                    ItemPickup.ShowToast("✨ Bạn đã uống Thuốc Giải Độc Hóa Lớn (0% Độc tố)!");
+                }
+                else if (currentPoison <= MinPoisonFloor + 0.001f)
                 {
                     ItemPickup.ShowToast($"🧪 Độc tố đang ở mức nền tối thiểu {Mathf.RoundToInt(MinPoisonFloor)}%, không thể giảm thêm!");
                 }
@@ -582,7 +640,7 @@ public class PlayerHealth : MonoBehaviour
     // =========================================================================
     public void AddPoison(float amount)
     {
-        if (amount <= 0f || IsPoisonGameOver) return;
+        if (amount <= 0f || IsPoisonGameOver || usedAntidote) return;
         if (EndingManager.Instance != null && EndingManager.Instance.IsEndingActive) return;
 
         currentPoison = Mathf.Clamp(currentPoison + amount, 0f, maxPoison);
@@ -595,11 +653,21 @@ public class PlayerHealth : MonoBehaviour
             displayedPoisonFill = 1f;
             TriggerPoisonGameOver();
         }
+        else if (amount >= 1f && Application.isPlaying)
+        {
+            GameAudioManager.PlayPoisonWarningAlert(currentPoison);
+        }
     }
 
-    public void ReducePoison(float amount)
+    public void ReducePoison(float amount, bool playAudio = true)
     {
         if (amount <= 0f || IsPoisonGameOver) return;
+        if (usedAntidote)
+        {
+            currentPoison = 0f;
+            s_savedPoison = 0f;
+            return;
+        }
 
         // Độc tố không thể giảm thấp hơn mức nền tối thiểu 25%
         if (currentPoison <= MinPoisonFloor + 0.001f)
@@ -609,9 +677,24 @@ public class PlayerHealth : MonoBehaviour
             return;
         }
 
-        GameAudioManager.PlayHeal();
+        if (playAudio) GameAudioManager.PlayHeal();
         currentPoison = Mathf.Clamp(currentPoison - amount, MinPoisonFloor, maxPoison);
         s_savedPoison = currentPoison;
+    }
+
+    /// <summary>
+    /// Giải sạch 100% độc tố (đưa thanh Độc về 0%, ngắt hoàn toàn trạng thái nhiễm độc).
+    /// Dùng khi uống bình Thuốc Giải Độc Hóa Lớn.
+    /// </summary>
+    public void CureAllPoison(bool playAudio = true)
+    {
+        IsPoisonGameOver = false;
+        passivePoisonPerSecond = 0f;
+        currentPoison = 0f;
+        s_savedPoison = 0f;
+        displayedPoisonFill = 0f;
+        lastCachedPoisonPct = -1;
+        if (playAudio) GameAudioManager.PlayHeal();
     }
 
     /// <summary>
@@ -645,12 +728,15 @@ public class PlayerHealth : MonoBehaviour
         Debug.Log($"☠ [POISON PENALTY] Đã xóa Túi Đồ/Trang Bị & {s_lastDeathLostFreeCoins} Xu thường. Giữ nguyên {keptPaidCoins} Xu nạp & {s_savedGold} Đồng Vàng.");
     }
 
-    public void TriggerPoisonGameOver()
+    public static bool IsTimeoutGameOver { get; private set; } = false;
+
+    public void TriggerTimeoutGameOver()
     {
         if (IsPoisonGameOver) return;
 
         IsWaitingForRespawn = false;
         IsPoisonGameOver = true;
+        IsTimeoutGameOver = true;
         isInvulnerable = false;
         showHealthUI = true;
         PlayerController.IsInputLockedByUI = true;
@@ -669,8 +755,40 @@ public class PlayerHealth : MonoBehaviour
         }
 
         ApplyPoisonDeathPenaltyIfNeeded();
+        ProjectShrink.Ending.RunHistoryManager.FinalizeGameOverRun(currentPoison, currentHealth, maxHealth, isTimeout: true);
 
-        GameAudioManager.PlayPlayerHurt(true);
+        GameAudioManager.PlayGameOverLoseSequence(isTimeout: true);
+        Debug.Log("⌛ [GAME OVER] Đồng hồ đếm ngược 7 Map đã chạm 00:00! Hết thời gian giải cứu.");
+    }
+
+    public void TriggerPoisonGameOver()
+    {
+        if (IsPoisonGameOver) return;
+
+        IsWaitingForRespawn = false;
+        IsPoisonGameOver = true;
+        IsTimeoutGameOver = false;
+        isInvulnerable = false;
+        showHealthUI = true;
+        PlayerController.IsInputLockedByUI = true;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+
+        if (InventoryManager.Instance != null)
+        {
+            InventoryManager.Instance.isInventoryOpen = false;
+            InventoryManager.Instance.isCraftingOpen = false;
+        }
+
+        if (PlayerController.Instance != null)
+        {
+            PlayerController.Instance.ForceIdleState();
+        }
+
+        ApplyPoisonDeathPenaltyIfNeeded();
+        ProjectShrink.Ending.RunHistoryManager.FinalizeGameOverRun(currentPoison, currentHealth, maxHealth);
+
+        GameAudioManager.PlayGameOverLoseSequence(isTimeout: false);
         Debug.Log("☠ [GAME OVER] Thanh Độc đã đầy 100%! Người chơi đã hết 3 mạng và thua cuộc.");
     }
 
@@ -708,6 +826,7 @@ public class PlayerHealth : MonoBehaviour
         ApplyPoisonDeathPenaltyIfNeeded();
 
         IsPoisonGameOver = false;
+        IsTimeoutGameOver = false;
         IsWaitingForRespawn = false;
         s_deathPenaltyAppliedForCurrentGameOver = false;
         PlayerController.IsInputLockedByUI = false;
@@ -718,8 +837,11 @@ public class PlayerHealth : MonoBehaviour
         s_savedRespawnCount = 0;
         currentPoison = MinPoisonFloor;
         respawnCount = 0;
+        SetUsedAntidote(false);
 
         // Xóa Checkpoint cũ & reset tiến độ chiến dịch về Map 1
+        ProjectShrink.Ending.RunHistoryUI.CloseHistory();
+        ProjectShrink.Ending.RunHistoryManager.ResetActiveRun();
         ProjectShrink.Gameplay.CheckpointManager.ClearAllCheckpoints();
         ProjectShrink.Campaign.Campaign7MapManager.ResetCampaignProgressForNewRun();
 
@@ -734,7 +856,9 @@ public class PlayerHealth : MonoBehaviour
             "QUEST_MAIN_MAP3_COMPLETED",
             "PS_MAP6_QUEST_COMPLETED",
             "PS_MAP7_QUEST_COMPLETED",
-            "PS_GAME_COMPLETED"
+            "PS_GAME_COMPLETED",
+            "PS_USB_COLLECTED",
+            "PS_USED_ANTIDOTE_GIANT"
         };
         for (int i = 0; i < questPrefsToReset.Length; i++)
         {
@@ -752,6 +876,7 @@ public class PlayerHealth : MonoBehaviour
         displayedPoisonFill = Mathf.Clamp01(currentPoison / maxPoison);
         isInvulnerable = false;
 
+        GameAudioManager.StopResultBgm(0.15f);
         GameAudioManager.PlayClick();
 
         InventoryManager.ClearForFullRestart();
@@ -916,7 +1041,7 @@ public class PlayerHealth : MonoBehaviour
             DrawTopLeftStatusCard();
         }
 
-        if (IsPoisonGameOver)
+        if (IsPoisonGameOver && !ProjectShrink.Ending.RunHistoryUI.IsHistoryOpen)
         {
             DrawPoisonGameOverModal(vW, vH);
         }
@@ -1023,11 +1148,14 @@ public class PlayerHealth : MonoBehaviour
 
         int poisonPctInt = Mathf.Clamp(Mathf.RoundToInt((currentPoison / Mathf.Max(1f, maxPoison)) * 100f), 0, 100);
         int livesLeftInt = GetRemainingLives();
-        if (poisonPctInt != lastCachedPoisonPct || livesLeftInt != lastCachedRemainingLives)
+        if (poisonPctInt != lastCachedPoisonPct || livesLeftInt != lastCachedRemainingLives || usedAntidote != lastCachedAntidoteState)
         {
             lastCachedPoisonPct = poisonPctInt;
             lastCachedRemainingLives = livesLeftInt;
-            cachedPoisonString = $"☠ ĐỘC TỐ  {poisonPctInt}% / 100%  ({livesLeftInt} MẠNG)";
+            lastCachedAntidoteState = usedAntidote;
+            cachedPoisonString = usedAntidote
+                ? $"✨ MIỄN ĐỘC  {poisonPctInt}% / 100%  (HÓA LỚN)"
+                : $"☠ ĐỘC TỐ  {poisonPctInt}% / 100%  ({livesLeftInt} MẠNG)";
         }
         GUI.Label(new Rect(barX + 1f, poisonBarY + 1f, barW, barH), cachedPoisonString, cachedHpShadowStyle);
         GUI.Label(new Rect(barX, poisonBarY, barW, barH), cachedPoisonString, cachedHpTextStyle);
@@ -1108,7 +1236,10 @@ public class PlayerHealth : MonoBehaviour
             GUI.DrawTexture(new Rect(barBg.x, barBg.y, barBg.width * pFill, barBg.height), Texture2D.whiteTexture);
         }
         GUI.color = Color.white;
-        GUI.Label(barBg, $"☠ ĐỘC TỐ ĐÃ TĂNG +25%:  {poisonPctInt}% / 100%", cachedHpTextStyle);
+        GUI.Label(
+            barBg,
+            usedAntidote ? $"✨ ĐÃ GIẢI ĐỘC HOÀN TOÀN:  {poisonPctInt}% / 100%" : $"☠ ĐỘC TỐ ĐÃ TĂNG +25%:  {poisonPctInt}% / 100%",
+            cachedHpTextStyle);
 
         string respawnPlace = ProjectShrink.Gameplay.CheckpointManager.GetCurrentRespawnLabel();
         GUI.Label(
@@ -1145,20 +1276,29 @@ public class PlayerHealth : MonoBehaviour
 
         ProjectShrink.UI.GameHudTheme.DrawCard(new Rect(mx, my, mw, mh), new Color(0.95f, 0.18f, 0.42f, 1f), 0.97f);
 
-        GUI.Label(new Rect(mx + 14f, my + 14f, mw - 28f, 28f), "☠ NHIỄM ĐỘC 100% — THUA CUỘC!", cachedGoTitleStyle);
+        string goTitle = IsTimeoutGameOver
+            ? "⌛ HẾT THỜI GIAN (00:00) — THUA CUỘC!"
+            : "☠ NHIỄM ĐỘC 100% — THUA CUỘC!";
+        GUI.Label(new Rect(mx + 14f, my + 14f, mw - 28f, 28f), goTitle, cachedGoTitleStyle);
 
-        // Thanh Độc 100% minh họa trực quan trên bảng Game Over
+        // Thanh Độc 100% / Hết giờ minh họa trực quan trên bảng Game Over
         Rect fullBar = new Rect(mx + 34f, my + 50f, mw - 68f, 20f);
         GUI.color = new Color(0.15f, 0.06f, 0.18f, 0.98f);
         GUI.DrawTexture(fullBar, Texture2D.whiteTexture);
-        GUI.color = new Color(0.92f, 0.16f, 0.44f, 1f);
+        GUI.color = IsTimeoutGameOver ? new Color(0.95f, 0.45f, 0.14f, 1f) : new Color(0.92f, 0.16f, 0.44f, 1f);
         GUI.DrawTexture(fullBar, Texture2D.whiteTexture);
         GUI.color = Color.white;
-        GUI.Label(fullBar, "☠ HẾT SẠCH 3 MẠNG — ĐỘC TỐ: 100% / 100%", cachedHpTextStyle);
+        string barText = IsTimeoutGameOver
+            ? $"⌛ HẾT GIỜ ĐẾM NGƯỢC (00:00)  •  TỔNG THỜI GIAN: {ProjectShrink.Ending.RunHistoryManager.FormatDuration(ProjectShrink.Ending.RunHistoryManager.ActiveTotalSeconds)}"
+            : "☠ HẾT SẠCH 3 MẠNG — ĐỘC TỐ: 100% / 100%";
+        GUI.Label(fullBar, barText, cachedHpTextStyle);
 
+        string goDesc = IsTimeoutGameOver
+            ? "Đồng hồ đếm ngược 7 Map đã chạm 00:00 trước khi bạn kích hoạt Máy Phục Hồi!\nSố Đồng Vàng & Xu nạp được bảo toàn — bấm [R] để bắt đầu lượt chơi mới từ Map 1."
+            : "Thanh độc đã chạm ngưỡng 100%! Toàn bộ vật phẩm/trang bị trong Túi Đồ và Xu thường đã bị xóa.\nSố Đồng Vàng & Xu nạp của bạn được bảo toàn nguyên vẹn — bấm [R] để chơi lại từ Map 1.";
         GUI.Label(
             new Rect(mx + 22f, my + 78f, mw - 44f, 52f),
-            "Thanh độc đã chạm ngưỡng 100%! Toàn bộ vật phẩm/trang bị trong Túi Đồ và Xu thường đã bị xóa.\nSố Đồng Vàng & Xu nạp của bạn được bảo toàn nguyên vẹn — bấm [R] để chơi lại từ Map 1.",
+            goDesc,
             cachedGoSubStyle
         );
 
@@ -1172,9 +1312,16 @@ public class PlayerHealth : MonoBehaviour
         float btnY = my + mh - 52f;
 
         GUI.backgroundColor = new Color(0.20f, 0.68f, 0.92f, 1f);
-        if (GUI.Button(new Rect(mx + 76f, btnY, mw - 152f, 36f), "🔄 Chơi Lại Từ Đầu (Map 1) [R]", cachedGoBtnStyle))
+        if (GUI.Button(new Rect(mx + 26f, btnY, 212f, 36f), "🔄 Chơi Lại Từ Đầu [R]", cachedGoBtnStyle))
         {
             RestartFromMap1AfterGameOver();
+        }
+
+        GUI.backgroundColor = new Color(0.56f, 0.36f, 0.84f, 1f);
+        if (GUI.Button(new Rect(mx + 248f, btnY, 194f, 36f), "📜 Lịch Sử Lượt Chơi", cachedGoBtnStyle))
+        {
+            GameAudioManager.PlayUiOpen();
+            ProjectShrink.Ending.RunHistoryUI.OpenHistory();
         }
 
         GUI.backgroundColor = prevBg;
@@ -1227,6 +1374,7 @@ public class PlayerHealth : MonoBehaviour
         currentHealth = 0f;
         displayedFill = 0f;
         UpdateHealthUI(true);
+        ProjectShrink.Ending.RunHistoryManager.NotifyPlayerDeath();
 
         float step = poisonPerRespawn > 0.01f ? poisonPerRespawn : DefaultPoisonPerRespawn;
         AddPoison(step);
@@ -1258,7 +1406,7 @@ public class PlayerHealth : MonoBehaviour
             PlayerController.Instance.ForceIdleState();
         }
 
-        GameAudioManager.PlayPlayerHurt(true);
+        GameAudioManager.PlayLifeLostAlarm(GetRemainingLives());
     }
 
     void UpdateHealthUI(bool instant)

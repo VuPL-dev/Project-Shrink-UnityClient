@@ -4,10 +4,36 @@ using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.SceneManagement;
+using ProjectShrink.Ending;
+
+public enum GameEndingType
+{
+    Ending1_TrueEnding = 1,
+    Ending2_AntidoteSurvival = 2,
+    Ending3_DataSacrifice = 3,
+    Ending4_IncompleteEscape = 4
+}
+
+[Serializable]
+public struct EndingEvaluationResult
+{
+    public GameEndingType endingType;
+    public int endingNumber;
+    public string endingId;
+    public string title;
+    public string subtitle;
+    public string summary;
+    public bool hasAllUsbs;
+    public bool usedAntidote;
+    public float poisonPercent;
+    public int remainingLives;
+    public float elapsedSeconds;
+}
 
 /// <summary>
-/// Quản lý Cutscene Kết Thúc Game, Phóng Đại Nhân Vật, Màn Hình Thống Kê Victory & Đồng Bộ API Save (Map 7 - ROOM_07_REACTOR_CORE):
+/// Quản lý Cutscene Kết Thúc Game, Phóng Đại Nhân Vật, Bộ xét duyệt 4 nhánh Ending, Màn Hình Thống Kê Victory & Đồng Bộ API Save (Map 7 - ROOM_07_REACTOR_CORE):
 /// - Khóa toàn bộ điều khiển nhân vật & vô hiệu hóa bẫy laser / quái vật trong phòng.
+/// - Đối chiếu tổ hợp điều kiện (USB cốt lõi, Thuốc giải độc hóa lớn, % Độc / Số mạng còn lại, Thời gian hoàn thành) để phân luồng vào 1 trong 4 Ending.
 /// - Đưa nhân vật lên bệ Máy Phục Hồi Kích Thước, chạy cột sáng phóng đại lượng tử, phóng to cơ thể nhân vật trở lại bình thường
 ///   đồng thời điều khiển Camera Zoom Out toàn cảnh Phòng Lõi Trung Tâm.
 /// - Gọi REST API POST /api/v1/game/save (ApiConfig.GAME_SAVE) đánh dấu hoàn thành toàn bộ trò chơi.
@@ -16,6 +42,12 @@ using UnityEngine.SceneManagement;
 public class EndingManager : MonoBehaviour
 {
     public static EndingManager Instance { get; private set; }
+    public static event Action<EndingEvaluationResult> OnEndingEvaluated;
+    public static EndingEvaluationResult LastEvaluation { get; private set; }
+
+    public const float TRUE_ENDING_MAX_TIME_SEC = 600f;
+    public const float TRUE_ENDING_MAX_POISON = 50f;
+    public const int TRUE_ENDING_MIN_LIVES = 2;
 
     [Serializable]
     public class GameCompletionSaveRequest
@@ -29,8 +61,18 @@ public class EndingManager : MonoBehaviour
         public bool bossDefeated = true;
         public string status = "COMPLETED";
         public float playTimeSeconds;
+        public float totalCampaignSeconds;
+        public float countdownLimitSeconds;
+        public float remainingCountdownSeconds;
+        public MapRunStat[] mapTimes;
         public int enemiesDefeated;
         public float remainingHp;
+        public string endingId;
+        public string endingTitle;
+        public bool hasAllUsbs;
+        public bool usedAntidote;
+        public float poisonPercent;
+        public int remainingLives;
         public string[] completedMissions;
         public string completedAtIso;
     }
@@ -52,12 +94,15 @@ public class EndingManager : MonoBehaviour
     private bool wasFollowEnabled = false;
     private bool hasSavedCamState = false;
 
-    // Dữ liệu thống kê Victory
+    // Dữ liệu thống kê Victory & Kết quả xét duyệt 4 Ending
     private float statElapsedSeconds = 0f;
     private int statTotalEnemiesDefeated = 1;
     private float statRemainingHp = 100f;
     private float statMaxHp = 100f;
     private float statDamageTaken = 0f;
+    private EndingEvaluationResult currentEvaluation;
+    private RunRecord currentRunRecord;
+    private readonly EndingPresentationSession presentationSession = new EndingPresentationSession();
 
     // Hiệu ứng màn hình Cutscene
     private float screenFlashAlpha = 0f;
@@ -65,14 +110,8 @@ public class EndingManager : MonoBehaviour
     private string cloudSaveStatus = "⏳ Đang gửi dữ liệu hoàn thành tới /api/v1/game/save...";
     private Color cloudSaveColor = new Color(0.75f, 0.92f, 1f);
 
-    // GUIStyles
+    // GUIStyle cho phụ đề cutscene
     private GUIStyle captionStyle;
-    private GUIStyle vicTitleStyle;
-    private GUIStyle vicSubStyle;
-    private GUIStyle statLabelStyle;
-    private GUIStyle statValueStyle;
-    private GUIStyle saveStatusStyle;
-    private GUIStyle menuBtnStyle;
 
     void Awake()
     {
@@ -120,7 +159,8 @@ public class EndingManager : MonoBehaviour
         statElapsedSeconds = Mathf.Max(1f, elapsedSec);
         statTotalEnemiesDefeated = Mathf.Max(1, enemiesKilledCount);
 
-        // 1. Khóa điều khiển nhân vật & hiện con trỏ chuột
+        // 1. Dừng sạch nhạc nền & SFX gameplay cũ để tránh chồng âm, sau đó khóa điều khiển nhân vật
+        GameAudioManager.StopAllGameplayAudioForResult();
         PlayerController.IsInputLockedByUI = true;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
@@ -150,13 +190,119 @@ public class EndingManager : MonoBehaviour
             ph.showHealthUI = false;
         }
 
+        // Đánh giá & phân luồng vào 1 trong 4 nhánh Ending (Mục 3)
+        currentEvaluation = EvaluateEnding(statElapsedSeconds);
+        LastEvaluation = currentEvaluation;
+        OnEndingEvaluated?.Invoke(currentEvaluation);
+
+        // Ghi nhận dữ liệu đầy đủ lượt chơi vào Run History & chuẩn bị màn trình chiếu 4 Ending riêng biệt
+        currentRunRecord = RunHistoryManager.FinalizeVictoryRun(
+            currentEvaluation,
+            statElapsedSeconds,
+            statTotalEnemiesDefeated,
+            statRemainingHp,
+            statMaxHp,
+            CalculateRankGrade()
+        );
+        presentationSession.Setup(currentRunRecord, startAtSlideshow: true, isLiveMap7: true);
+
         // Lưu hoàn thành cục bộ ngay lập tức & gửi đồng bộ lên Backend API /api/v1/game/save
         PlayerPrefs.SetInt("PS_MAP7_QUEST_COMPLETED", 1);
         PlayerPrefs.SetInt("PS_GAME_COMPLETED", 1);
+        PlayerPrefs.SetInt("PS_LAST_ENDING_NUMBER", currentEvaluation.endingNumber);
+        PlayerPrefs.SetString("PS_LAST_ENDING_ID", currentEvaluation.endingId);
+        PlayerPrefs.SetString("PS_LAST_ENDING_TITLE", currentEvaluation.title);
         PlayerPrefs.Save();
 
         StartCoroutine(SendGameSaveApiRoutine());
         StartCoroutine(PlayEndingCutsceneRoutine());
+    }
+
+    public static void MarkAntidoteUsed(bool used = true)
+    {
+        PlayerPrefs.SetInt("PS_USED_ANTIDOTE_GIANT", used ? 1 : 0);
+        PlayerPrefs.Save();
+    }
+
+    public static void SetPoisonAndLives(float poisonPercent, int remainingLives)
+    {
+        PlayerPrefs.SetFloat("PS_POISON_PERCENT", Mathf.Clamp(poisonPercent, 0f, 100f));
+        PlayerPrefs.SetInt("PS_REMAINING_LIVES", Mathf.Clamp(remainingLives, 0, 3));
+        PlayerPrefs.Save();
+    }
+
+    public EndingEvaluationResult EvaluateEnding(float elapsedSec)
+    {
+        bool hasUsb = (InventoryManager.Instance != null &&
+                       InventoryManager.Instance.HasItem(ItemModelFactory.IdResearchUsb, 1)) ||
+                      PlayerPrefs.GetInt("PS_USB_COLLECTED", 0) >= 1;
+
+        bool usedAntidote = PlayerHealth.UsedAntidote ||
+                            PlayerPrefs.GetInt("PS_USED_ANTIDOTE_GIANT", 0) == 1;
+
+        float poison = PlayerHealth.Instance != null
+            ? PlayerHealth.Instance.currentPoison
+            : PlayerPrefs.GetFloat("PS_POISON_PERCENT", 25f);
+
+        int lives = PlayerHealth.Instance != null
+            ? PlayerHealth.Instance.GetRemainingLives()
+            : PlayerPrefs.GetInt("PS_REMAINING_LIVES", 3);
+
+        GameEndingType type;
+        string id;
+        string title;
+        string subtitle;
+        string summary;
+
+        if (hasUsb && usedAntidote && poison <= TRUE_ENDING_MAX_POISON && lives >= TRUE_ENDING_MIN_LIVES && elapsedSec <= TRUE_ENDING_MAX_TIME_SEC)
+        {
+            type = GameEndingType.Ending1_TrueEnding;
+            id = "ENDING_1_TRUE";
+            title = "ENDING 1: KẾT CỤC HOÀN HẢO (TRUE ENDING)";
+            subtitle = "Giải mã toàn bộ Dự Án Thu Nhỏ & Phục hồi cơ thể hoàn mỹ";
+            summary = "Bạn thu thập đủ USB tối mật, uống Thuốc Giải Độc Hóa Lớn và thoát khỏi Phòng Lõi kịp thời với lượng độc tối thiểu.";
+        }
+        else if (usedAntidote)
+        {
+            type = GameEndingType.Ending2_AntidoteSurvival;
+            id = "ENDING_2_ANTIDOTE_SURVIVAL";
+            title = "ENDING 2: SỐNG SÓT TRỞ VỀ (ANTIDOTE SURVIVAL)";
+            subtitle = "Cơ thể đã hóa lớn an toàn nhưng vẫn còn ẩn số chưa giải mã";
+            summary = hasUsb
+                ? "Bạn đã uống Thuốc Giải Độc và giữ được USB, nhưng mức độc/thời gian vượt ngưỡng tối ưu."
+                : "Bạn đã uống Thuốc Giải Độc để phục hồi kích thước bình thường, nhưng đã bỏ lỡ USB dữ liệu nghiên cứu.";
+        }
+        else if (hasUsb)
+        {
+            type = GameEndingType.Ending3_DataSacrifice;
+            id = "ENDING_3_DATA_SACRIFICE";
+            title = "ENDING 3: HY SINH VÌ DỮ LIỆU (DATA SACRIFICE)";
+            subtitle = "Mang được bí mật ra ánh sáng nhưng cơ thể chưa giải trừ độc tố";
+            summary = "Bạn thu thập đủ USB Dữ Liệu Nghiên Cứu, nhưng chưa sử dụng Thuốc Giải Độc Hóa Lớn nên di chứng thu nhỏ vẫn còn.";
+        }
+        else
+        {
+            type = GameEndingType.Ending4_IncompleteEscape;
+            id = "ENDING_4_INCOMPLETE_ESCAPE";
+            title = "ENDING 4: THOÁT THÂN VỘI VÃ (INCOMPLETE ESCAPE)";
+            subtitle = "Thoát khỏi Phòng Lõi nhưng thiếu cả dữ liệu lẫn thuốc giải độc";
+            summary = "Bạn đã kích hoạt được Máy Trung Tâm để trốn thoát, nhưng không có USB dữ liệu và cũng chưa dùng Thuốc Giải Độc Hóa Lớn.";
+        }
+
+        return new EndingEvaluationResult
+        {
+            endingType = type,
+            endingNumber = (int)type,
+            endingId = id,
+            title = title,
+            subtitle = subtitle,
+            summary = summary,
+            hasAllUsbs = hasUsb,
+            usedAntidote = usedAntidote,
+            poisonPercent = poison,
+            remainingLives = lives,
+            elapsedSeconds = elapsedSec,
+        };
     }
 
     private IEnumerator PlayEndingCutsceneRoutine()
@@ -230,6 +376,7 @@ public class EndingManager : MonoBehaviour
         {
             musicSource.Stop();
         }
+        GameAudioManager.PlayCustomSfxClip(Map7AudioHelper.GetMagnifyBeamSfx(), 0.78f);
 
         // --- PHA 2 (3.2s): Hiệu ứng Ánh Sáng Phóng Đại cơ thể & Camera Zoom Out lùi xa theo đúng góc nhìn cố định ---
         cutsceneCaption = "✨ TIA PHÓNG ĐẠI LƯỢNG TỬ KÍCH HOẠT — Cơ thể đang khôi phục kích thước bình thường!";
@@ -295,11 +442,12 @@ public class EndingManager : MonoBehaviour
         screenFlashAlpha = 0f;
         cutsceneCaption = "";
 
-        // Đã bỏ âm thanh Win theo yêu cầu — chỉ dừng nhạc (nếu có) và hiện bảng Victory
+        // Ngắt nhạc cutscene (nếu có) và kích hoạt SFX + Nhạc nền Chiến Thắng riêng theo từng Ending (1–4)
         if (musicSource != null && musicSource.isPlaying)
         {
             musicSource.Stop();
         }
+        GameAudioManager.PlayEndingWinSequence(currentEvaluation.endingNumber);
 
         yield return new WaitForSeconds(0.35f);
         IsVictoryScreenVisible = true;
@@ -321,8 +469,18 @@ public class EndingManager : MonoBehaviour
             bossDefeated = true,
             status = "COMPLETED",
             playTimeSeconds = Mathf.Round(statElapsedSeconds * 10f) / 10f,
+            totalCampaignSeconds = currentRunRecord != null ? Mathf.Round(currentRunRecord.totalDurationSeconds * 10f) / 10f : Mathf.Round(statElapsedSeconds * 10f) / 10f,
+            countdownLimitSeconds = currentRunRecord != null ? currentRunRecord.countdownLimitSeconds : RunHistoryManager.CountdownLimitSeconds,
+            remainingCountdownSeconds = currentRunRecord != null ? Mathf.Round(currentRunRecord.remainingCountdownSeconds * 10f) / 10f : Mathf.Round(RunHistoryManager.RemainingCountdownSeconds * 10f) / 10f,
+            mapTimes = (currentRunRecord != null && currentRunRecord.mapStats != null) ? currentRunRecord.mapStats.ToArray() : new MapRunStat[0],
             enemiesDefeated = statTotalEnemiesDefeated,
             remainingHp = Mathf.Ceil(statRemainingHp),
+            endingId = currentEvaluation.endingId,
+            endingTitle = currentEvaluation.title,
+            hasAllUsbs = currentEvaluation.hasAllUsbs,
+            usedAntidote = currentEvaluation.usedAntidote,
+            poisonPercent = currentEvaluation.poisonPercent,
+            remainingLives = currentEvaluation.remainingLives,
             completedMissions = new string[]
             {
                 "MS_ROOM7_INSERT_CORE",
@@ -374,9 +532,12 @@ public class EndingManager : MonoBehaviour
 
     public void ReturnToMainMenu()
     {
+        GameAudioManager.StopResultBgm(0.25f);
+        RunHistoryUI.CloseHistory();
+        RunHistoryManager.JustFinishedGameForMainMenu = true;
         RestorePlayerAndCameraBeforeExit(destroyPersistentPlayer: true);
 
-        string[] candidateMenuScenes = { "MainMenu", "Menu", "Login", "LoginScene", "StartScene", "Map1", "SampleScene" };
+        string[] candidateMenuScenes = { "MainMenu", "Menu", "login", "Login", "LoginScene", "StartScene", "Map1", "SampleScene" };
         for (int i = 0; i < candidateMenuScenes.Length; i++)
         {
             if (Application.CanStreamedLevelBeLoaded(candidateMenuScenes[i]))
@@ -399,12 +560,17 @@ public class EndingManager : MonoBehaviour
 
     public void ReplayMap7()
     {
+        GameAudioManager.StopResultBgm(0.20f);
+        RunHistoryUI.CloseHistory();
+        RunHistoryManager.ResetActiveRun();
         RestorePlayerAndCameraBeforeExit(destroyPersistentPlayer: false);
         onReplayRequested?.Invoke();
     }
 
     public void ResetEndingState()
     {
+        GameAudioManager.StopResultBgm(0.15f);
+        RunHistoryUI.CloseHistory();
         StopAllCoroutines();
         RestorePlayerAndCameraBeforeExit(destroyPersistentPlayer: false);
     }
@@ -463,7 +629,7 @@ public class EndingManager : MonoBehaviour
     // =========================================================================
     private void EnsureStyles()
     {
-        if (vicTitleStyle != null) return;
+        if (captionStyle != null) return;
 
         captionStyle = new GUIStyle(GUI.skin.label)
         {
@@ -473,53 +639,6 @@ public class EndingManager : MonoBehaviour
             wordWrap = true
         };
         captionStyle.normal.textColor = new Color(0.55f, 0.98f, 1f);
-
-        vicTitleStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.MiddleCenter,
-            fontStyle = FontStyle.Bold,
-            fontSize = 17
-        };
-        vicTitleStyle.normal.textColor = new Color(1f, 0.90f, 0.35f);
-
-        vicSubStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.MiddleCenter,
-            fontStyle = FontStyle.Bold,
-            fontSize = 11
-        };
-        vicSubStyle.normal.textColor = new Color(0.45f, 0.96f, 0.85f);
-
-        statLabelStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.MiddleLeft,
-            fontStyle = FontStyle.Bold,
-            fontSize = 11
-        };
-        statLabelStyle.normal.textColor = new Color(0.84f, 0.90f, 0.96f);
-
-        statValueStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.MiddleRight,
-            fontStyle = FontStyle.Bold,
-            fontSize = 11
-        };
-        statValueStyle.normal.textColor = new Color(0.45f, 1f, 0.72f);
-
-        saveStatusStyle = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.MiddleCenter,
-            fontStyle = FontStyle.Italic,
-            fontSize = 10
-        };
-
-        menuBtnStyle = new GUIStyle(GUI.skin.button)
-        {
-            alignment = TextAnchor.MiddleCenter,
-            fontStyle = FontStyle.Bold,
-            fontSize = 13
-        };
-        menuBtnStyle.normal.textColor = Color.white;
     }
 
     void OnGUI()
@@ -557,77 +676,21 @@ public class EndingManager : MonoBehaviour
             GUI.Label(new Rect(cx + 12f, cy, cw - 24f, ch), cutsceneCaption, captionStyle);
         }
 
-        // MÀN HÌNH THỐNG KÊ CHIẾN THẮNG (VICTORY UI)
-        if (IsVictoryScreenVisible)
+        // MÀN HÌNH TRÌNH CHIẾU 4 ENDING RIÊNG BIỆT & TỔNG KẾT LƯỢT CHƠI
+        if (IsVictoryScreenVisible && !RunHistoryUI.IsHistoryOpen)
         {
-            GUI.color = new Color(0.01f, 0.03f, 0.07f, 0.78f);
-            GUI.DrawTexture(new Rect(0, 0, vW, vH), Texture2D.whiteTexture);
-
-            float cardW = 470f;
-            float cardH = 336f;
-            float cx = (vW - cardW) * 0.5f;
-            float cy = (vH - cardH) * 0.5f;
-
-            // Viền hào quang vàng kim - ngọc bích
-            GUI.color = new Color(1f, 0.86f, 0.32f, 0.96f);
-            GUI.DrawTexture(new Rect(cx - 2.5f, cy - 2.5f, cardW + 5f, cardH + 5f), Texture2D.whiteTexture);
-            GUI.color = new Color(0.04f, 0.09f, 0.15f, 0.98f);
-            GUI.DrawTexture(new Rect(cx, cy, cardW, cardH), Texture2D.whiteTexture);
-            GUI.color = Color.white;
-
-            GUI.Label(new Rect(cx + 14f, cy + 14f, cardW - 28f, 26f),
-                "🏆 VICTORY — ĐÃ TRỞ LẠI KÍCH THƯỚC BÌNH THƯỜNG!", vicTitleStyle);
-            GUI.Label(new Rect(cx + 14f, cy + 40f, cardW - 28f, 20f),
-                "HOÀN THÀNH CHƯƠNG CUỐI: PHÒNG LÕI TRUNG TÂM (ROOM_07_REACTOR_CORE)", vicSubStyle);
-
-            // Khung bảng thống kê chi tiết
-            Rect tableRect = new Rect(cx + 24f, cy + 68f, cardW - 48f, 168f);
-            GUI.color = new Color(0.07f, 0.13f, 0.20f, 0.95f);
-            GUI.DrawTexture(tableRect, Texture2D.whiteTexture);
-            GUI.color = new Color(0.25f, 0.72f, 0.88f, 0.7f);
-            GUI.Box(tableRect, "");
-            GUI.color = Color.white;
-
-            int mins = Mathf.FloorToInt(statElapsedSeconds / 60f);
-            int secs = Mathf.FloorToInt(statElapsedSeconds % 60f);
-            string timeFormatted = $"{mins:00}:{secs:00}";
-
-            float rowY = tableRect.y + 10f;
-            float rowStep = 26f;
-            DrawStatRow(tableRect.x + 14f, rowY, tableRect.width - 28f, "📋 Chuỗi nhiệm vụ chính:", "QUEST_MAIN_MAP7 (4/4 Hoàn tất)"); rowY += rowStep;
-            DrawStatRow(tableRect.x + 14f, rowY, tableRect.width - 28f, "⏱️ Thời gian vượt Phòng Lõi:", timeFormatted); rowY += rowStep;
-            DrawStatRow(tableRect.x + 14f, rowY, tableRect.width - 28f, "⚔️ Thủ Lĩnh & Quái đã hạ:", $"{statTotalEnemiesDefeated} mục tiêu (Boss_Final x1)"); rowY += rowStep;
-            DrawStatRow(tableRect.x + 14f, rowY, tableRect.width - 28f, "❤️ Lượng máu còn lại:", $"{Mathf.CeilToInt(statRemainingHp)} / {Mathf.CeilToInt(statMaxHp)} HP (Chịu {Mathf.CeilToInt(statDamageTaken)} DMG)"); rowY += rowStep;
-            DrawStatRow(tableRect.x + 14f, rowY, tableRect.width - 28f, "🔬 Trạng thái cơ thể:", "Đã khôi phục 100% kích thước gốc!"); rowY += rowStep;
-            DrawStatRow(tableRect.x + 14f, rowY, tableRect.width - 28f, "🏅 Xếp hạng chiến dịch:", CalculateRankGrade());
-
-            // Trạng thái đồng bộ API /api/v1/game/save
-            saveStatusStyle.normal.textColor = cloudSaveColor;
-            GUI.Label(new Rect(cx + 16f, cy + 244f, cardW - 32f, 20f), cloudSaveStatus, saveStatusStyle);
-
-            // Hai nút điều hướng: Back to Menu & Chơi lại
-            float btnY = cy + cardH - 56f;
-            GUI.backgroundColor = new Color(0.16f, 0.82f, 0.48f);
-            if (GUI.Button(new Rect(cx + 28f, btnY, 236f, 38f), "🏠 BACK TO MENU (VỀ MENU)", menuBtnStyle))
-            {
-                ReturnToMainMenu();
-            }
-
-            GUI.backgroundColor = new Color(0.22f, 0.56f, 0.88f);
-            if (GUI.Button(new Rect(cx + 278f, btnY, 164f, 38f), "🔄 Chơi lại Map 7", menuBtnStyle))
-            {
-                ReplayMap7();
-            }
-            GUI.backgroundColor = Color.white;
+            presentationSession.Draw(
+                vW,
+                vH,
+                cloudSaveStatus,
+                cloudSaveColor,
+                onOpenHistory: () => RunHistoryUI.OpenHistory(),
+                onReturnMenuOrClose: ReturnToMainMenu,
+                onReplayMap7: ReplayMap7
+            );
         }
 
         GUI.matrix = prev;
-    }
-
-    private void DrawStatRow(float x, float y, float w, string label, string val)
-    {
-        GUI.Label(new Rect(x, y, w * 0.54f, 22f), label, statLabelStyle);
-        GUI.Label(new Rect(x + w * 0.46f, y, w * 0.54f, 22f), val, statValueStyle);
     }
 
     private string CalculateRankGrade()

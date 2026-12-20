@@ -23,9 +23,10 @@ public static class ApiConfig
     public const string QUESTS       = BASE_URL + "/api/v1/quests";
     public const string CRAFTING     = BASE_URL + "/api/v1/crafting/weapons";
 
-    // ---- Cloud Save/Load Endpoints ----
+    // ---- Cloud Save/Load & Run Timer Sync Endpoints ----
     public const string GAME_SAVE    = BASE_URL + "/api/v1/game/save";
     public const string GAME_LOAD    = BASE_URL + "/api/v1/game/load";
+    public const string GAME_RUNS    = BASE_URL + "/api/v1/game/runs";
     public const string GAME_COINS   = BASE_URL + "/api/v1/game/coins";
 
     // ---- Inventory & Shop Endpoints ----
