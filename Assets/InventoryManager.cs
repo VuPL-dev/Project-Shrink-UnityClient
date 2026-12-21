@@ -254,6 +254,45 @@ public class InventoryManager : MonoBehaviour
                 null, "stick", null
             },
             new Dictionary<string, int> { { "stone", 1 }, { "rope", 1 }, { "stick", 1 } }
+        ),
+
+        // 6. Công Thức Nhỏ 1/2: Tinh Chất Kháng Độc
+        new RecipeDefinition(
+            "antidote_essence", 1, "Tinh Chất Kháng Độc", "Nguyên Liệu 1/2 • Thuốc Hóa Lớn",
+            "Lọc độc tố từ 2 Gai Độc qua Than Đen và Vải để chiết xuất Tinh Chất Kháng Độc tinh khiết.",
+            new string[] {
+                null, "poison_thorn", null,
+                "cloth", "coal", "poison_thorn",
+                null, null, null
+            },
+            new Dictionary<string, int> { { "poison_thorn", 2 }, { "coal", 1 }, { "cloth", 1 } },
+            "RECIPE_ANTIDOTE_ESSENCE"
+        ),
+
+        // 7. Công Thức Nhỏ 2/2: Dung Dịch Phóng Đại Nano
+        new RecipeDefinition(
+            "growth_catalyst", 1, "Dung Dịch Phóng Đại Nano", "Nguyên Liệu 2/2 • Thuốc Hóa Lớn",
+            "Tổng hợp Ống Tiêm Sinh Lực, Mạng Nhện và Xương Dài tạo chất xúc tác phục hồi kích thước.",
+            new string[] {
+                null, "health_syringe", null,
+                "spider_silk", "long_bone", null,
+                null, null, null
+            },
+            new Dictionary<string, int> { { "health_syringe", 1 }, { "spider_silk", 1 }, { "long_bone", 1 } },
+            "RECIPE_GROWTH_CATALYST"
+        ),
+
+        // 8. Công Thức Lớn: Thuốc Giải Độc Hóa Lớn
+        new RecipeDefinition(
+            "giant_antidote_elixir", 1, "Thuốc Giải Độc Hóa Lớn", "Giải 100% Độc • Hóa Lớn • Good Ending",
+            "Ghép 2 công thức nhỏ (Tinh Chất Kháng Độc + Dung Dịch Phóng Đại Nano) với Huyết Thanh Giải Độc. Xóa sạch 100% độc và hóa lớn trở về kích thước ban đầu!",
+            new string[] {
+                null, "antidote_essence", null,
+                "antidote_serum", "growth_catalyst", null,
+                null, null, null
+            },
+            new Dictionary<string, int> { { "antidote_essence", 1 }, { "growth_catalyst", 1 }, { "antidote_serum", 1 } },
+            "RECIPE_GIANT_ANTIDOTE_ELIXIR"
         )
     };
 
@@ -435,11 +474,27 @@ public class InventoryManager : MonoBehaviour
                 break;
             case "antidote_serum":
                 name = "Huyết Thanh Giải Độc"; type = "Consumable"; heal = 0f;
-                desc = "Dung dịch trung hòa độc tố sinh học nano. Giảm ngay 25% Thanh Độc Tố cho người chơi (Phím tắt nhanh: V).";
+                desc = "Dung dịch trung hòa độc tố sinh học nano. Giảm ngay 25% Thanh Độc Tố cho người chơi (Phím tắt nhanh: [2] hoặc [V]).";
+                break;
+            case "antidote_essence":
+                name = "Tinh Chất Kháng Độc"; type = "Material"; heal = 0f;
+                desc = "Chiết xuất kháng độc tinh khiết lọc từ Gai Độc, Than Đen và Vải. Thành phần 1/2 để chế tạo [Thuốc Giải Độc Hóa Lớn].";
+                break;
+            case "growth_catalyst":
+                name = "Dung Dịch Phóng Đại Nano"; type = "Material"; heal = 0f;
+                desc = "Chất xúc tác sinh học kích thích tế bào phục hồi kích thước ban đầu. Thành phần 2/2 để chế tạo [Thuốc Giải Độc Hóa Lớn].";
+                break;
+            case "giant_antidote_elixir":
+                name = "Thuốc Giải Độc Hóa Lớn"; type = "Consumable"; heal = 0f;
+                desc = "Công thức lớn giải sạch 100% Độc Tố và hóa lớn cơ thể trở về kích thước ban đầu. Điều kiện bắt buộc mở Good Ending Map 7 (Phím tắt: [3]).";
                 break;
             case "gold_coin":
                 name = "Đồng Xu Nano"; type = "Currency"; heal = 0f;
                 desc = "Tiền tệ trong game. Dùng để mua Ống Tiêm Hồi Máu hoặc Huyết Thanh Giải Độc ngay trong Túi Đồ [B].";
+                break;
+            case "research_usb":
+                name = "USB Dữ Liệu Nghiên Cứu"; type = "Quest"; heal = 0f;
+                desc = "Ổ USB chứa toàn bộ dữ liệu thí nghiệm tối mật của Dự Án Thu Nhỏ. Cần thu thập để mở khóa kết cục hoàn chỉnh.";
                 break;
             default:
                 name = "Ống Tiêm Sinh Lực"; type = "Consumable"; heal = 30f;
@@ -466,9 +521,94 @@ public class InventoryManager : MonoBehaviour
 
         if (itemId == "health_syringe") return GetSyringeIconTexture();
         if (itemId == "bandage" || itemId.Contains("bandage") || itemId.Contains("gac")) return GetBandageIconTexture();
+        if (itemId == "antidote_essence") return GetProceduralFlaskIcon("antidote_essence", new Color(0.13f, 0.83f, 0.65f), new Color(0.20f, 0.92f, 0.72f));
+        if (itemId == "growth_catalyst") return GetProceduralFlaskIcon("growth_catalyst", new Color(0.96f, 0.62f, 0.08f), new Color(1.00f, 0.82f, 0.25f));
+        if (itemId == "giant_antidote_elixir") return GetProceduralFlaskIcon("giant_antidote_elixir", new Color(0.08f, 0.75f, 1.00f), new Color(0.98f, 0.84f, 0.16f));
         Texture2D baked = ItemModelFactory.GetIcon(itemId);
         if (baked != null) return baked;
         return ItemModelFactory.GetFallbackIcon(itemId);
+    }
+
+    private static Texture2D GetProceduralFlaskIcon(string key, Color liquidColor, Color glowColor)
+    {
+        if (s_loadedIcons.TryGetValue(key, out var cached) && cached != null)
+            return cached;
+
+        int size = 128;
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Bilinear;
+        tex.wrapMode = TextureWrapMode.Clamp;
+
+        float cx = size * 0.5f;
+        float bodyCy = size * 0.42f;
+        float bodyR = size * 0.28f;
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                Color col = new Color(0.05f, 0.09f, 0.14f, 0.94f);
+                float dx = x - cx;
+                float dy = y - bodyCy;
+                float dist = Mathf.Sqrt(dx * dx + dy * dy);
+
+                // Subtle outer aura
+                if (dist < bodyR + 18f)
+                {
+                    float aura = 1f - Mathf.Clamp01((dist - bodyR) / 18f);
+                    col = Color.Lerp(col, glowColor, aura * 0.24f);
+                }
+
+                // Cork stopper (top)
+                if (Mathf.Abs(dx) <= 10f && y >= 98 && y <= 112)
+                {
+                    col = new Color(0.76f, 0.56f, 0.36f, 1f);
+                }
+                // Flask neck
+                else if (Mathf.Abs(dx) <= 13f && y >= 76 && y < 100)
+                {
+                    bool edge = Mathf.Abs(dx) >= 10f;
+                    col = edge ? new Color(0.85f, 0.96f, 1f, 0.95f) : new Color(0.75f, 0.92f, 1f, 0.32f);
+                }
+                // Flask round body
+                if (dist <= bodyR)
+                {
+                    if (dist >= bodyR - 3.5f)
+                    {
+                        col = new Color(0.86f, 0.97f, 1f, 0.98f);
+                    }
+                    else if (y <= bodyCy + 10f)
+                    {
+                        float grad = Mathf.Clamp01((y - (bodyCy - bodyR)) / (bodyR + 10f));
+                        col = Color.Lerp(liquidColor * 0.72f, liquidColor, grad);
+                        col.a = 0.96f;
+                    }
+                    else
+                    {
+                        col = Color.Lerp(col, new Color(0.80f, 0.95f, 1f, 1f), 0.22f);
+                    }
+
+                    // Specular highlight
+                    float hlDist = Mathf.Sqrt((dx + 12f) * (dx + 12f) + (dy - 8f) * (dy - 8f));
+                    if (hlDist < 7f)
+                    {
+                        col = Color.Lerp(col, Color.white, (1f - hlDist / 7f) * 0.75f);
+                    }
+                }
+
+                // Crisp border
+                if (x < 3 || x >= size - 3 || y < 3 || y >= size - 3)
+                {
+                    col = Color.Lerp(glowColor, Color.white, 0.2f);
+                    col.a = 0.9f;
+                }
+
+                tex.SetPixel(x, y, col);
+            }
+        }
+        tex.Apply(false, true);
+        s_loadedIcons[key] = tex;
+        return tex;
     }
 
     private static Texture2D cachedBandageIcon;
@@ -763,6 +903,15 @@ public class InventoryManager : MonoBehaviour
         {
             if (isInventoryOpen && isCraftingOpen) CloseAllWindows();
             else OpenCraftingTab();
+        }
+
+        // Thanh sử dụng nhanh 3 ô: Phím [1] Ống Tiêm, [2] Giải Độc Thường, [3] Thuốc Giải Độc Hóa Lớn
+        if (tutLock < 0 && !isInventoryOpen && !PlayerHealth.IsPlayerDownOrGameOver
+            && (EndingManager.Instance == null || !EndingManager.Instance.IsEndingActive))
+        {
+            if (InputCompat.GetKeyDown(KeyCode.Alpha1)) UseQuickSlot(0);
+            else if (InputCompat.GetKeyDown(KeyCode.Alpha2)) UseQuickSlot(1);
+            else if (InputCompat.GetKeyDown(KeyCode.Alpha3)) UseQuickSlot(2);
         }
 
         // Phím H: Sử dụng nhanh Ống Tiêm
@@ -1129,6 +1278,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "poison_thorn_spear")
         {
             EquipSpear(!isSpearEquipped);
+            if (isSpearEquipped) ProjectShrink.Ending.RunHistoryManager.NotifyItemUsed(item.itemId, item.itemName);
             GameAudioManager.PlayEquip(false, isSpearEquipped);
             ItemPickup.ShowToast(isSpearEquipped
                 ? "⚔️ Đã trang bị [Giáo Gai Độc] lên tay! (+25 Sát thương & Tăng tầm đánh)"
@@ -1139,6 +1289,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "stone_hammer")
         {
             EquipHammer(!isHammerEquipped);
+            if (isHammerEquipped) ProjectShrink.Ending.RunHistoryManager.NotifyItemUsed(item.itemId, item.itemName);
             GameAudioManager.PlayEquip(false, isHammerEquipped);
             ItemPickup.ShowToast(isHammerEquipped
                 ? "🔨 Đã trang bị [Búa Đá Chiến] lên tay! (+18 Sát thương)"
@@ -1149,6 +1300,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "torch")
         {
             EquipTorch(!isTorchEquipped);
+            if (isTorchEquipped) ProjectShrink.Ending.RunHistoryManager.NotifyItemUsed(item.itemId, item.itemName);
             GameAudioManager.PlayEquip(true, isTorchEquipped);
             ItemPickup.ShowToast(isTorchEquipped
                 ? "🏮 Đã cầm [Đuốc Phát Sáng]! Ánh lửa xua tan bóng tối quanh nhân vật."
@@ -1159,6 +1311,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "backpack")
         {
             EquipBackpack(!isBackpackEquipped);
+            if (isBackpackEquipped) ProjectShrink.Ending.RunHistoryManager.NotifyItemUsed(item.itemId, item.itemName);
             GameAudioManager.PlayEquip(false, isBackpackEquipped);
             ItemPickup.ShowToast(isBackpackEquipped
                 ? "🎒 Đã trang bị [Balo 24 Ô]! Dung lượng túi đồ đã tăng lên 24 Ô!"
@@ -1169,6 +1322,7 @@ public class InventoryManager : MonoBehaviour
         if (item.itemId == "ladder")
         {
             PlaceLadderInFrontOfPlayer();
+            ProjectShrink.Ending.RunHistoryManager.NotifyItemUsed(item.itemId, item.itemName);
             GameAudioManager.PlayPlaceLadder();
             item.quantity--;
             OnInventoryChanged(item.itemId, 1, false);
@@ -1192,11 +1346,55 @@ public class InventoryManager : MonoBehaviour
             return;
         }
 
+        if (item.itemId == "giant_antidote_elixir")
+        {
+            if (playerHealth == null) playerHealth = FindAnyObjectByType<PlayerHealth>();
+            if (playerController == null) playerController = PlayerController.Instance != null ? PlayerController.Instance : FindAnyObjectByType<PlayerController>();
+
+            if (PlayerHealth.usedAntidote && (playerHealth == null || playerHealth.currentPoison <= 0.1f))
+            {
+                GameAudioManager.PlayPuzzleError();
+                ItemPickup.ShowToast("✨ Bạn đã uống [Thuốc Giải Độc Hóa Lớn] và đạt trạng thái Hóa Lớn (0% Độc) rồi!");
+                return;
+            }
+
+            if (playerHealth != null)
+            {
+                playerHealth.CureAllPoison(playAudio: false);
+            }
+            PlayerHealth.SetUsedAntidote(true);
+
+            if (playerController != null)
+            {
+                playerController.TransformToOriginalSize(true);
+            }
+
+            GameAudioManager.PlayDrinkGiantAntidoteAndGrow();
+            item.quantity--;
+            ProjectShrink.Ending.RunHistoryManager.NotifyItemUsed(item.itemId, item.itemName);
+            OnInventoryChanged(item.itemId, 1, false);
+            ItemPickup.ShowToast("✨🧪 ĐÃ UỐNG [THUỐC GIẢI ĐỘC HÓA LỚN]! Sạch 100% Độc • Cơ thể Hóa Lớn • Đã mở điều kiện Good Ending Map 7!");
+
+            if (item.quantity <= 0)
+            {
+                items.RemoveAt(index);
+                selectedSlotIndex = -1;
+            }
+            return;
+        }
+
         if (item.itemId == "antidote_serum")
         {
             if (playerHealth == null) playerHealth = FindAnyObjectByType<PlayerHealth>();
             if (playerHealth != null)
             {
+                if (PlayerHealth.usedAntidote && playerHealth.currentPoison <= 0.1f)
+                {
+                    GameAudioManager.PlayPuzzleError();
+                    ItemPickup.ShowToast("✨ Bạn đã uống [Thuốc Giải Độc Hóa Lớn] và sạch 100% Độc rồi!");
+                    return;
+                }
+
                 if (playerHealth.currentPoison <= PlayerHealth.MinPoisonFloor + 0.1f)
                 {
                     GameAudioManager.PlayPuzzleError();
@@ -1204,8 +1402,10 @@ public class InventoryManager : MonoBehaviour
                     return;
                 }
 
-                playerHealth.ReducePoison(25f);
+                playerHealth.ReducePoison(25f, playAudio: false);
+                GameAudioManager.PlayDrinkAntidote(isGiantAntidote: false);
                 item.quantity--;
+                ProjectShrink.Ending.RunHistoryManager.NotifyItemUsed(item.itemId, item.itemName);
                 OnInventoryChanged(item.itemId, 1, false);
                 ItemPickup.ShowToast($"🧪 Đã dùng [Huyết Thanh Giải Độc]! Độc còn {Mathf.RoundToInt(playerHealth.currentPoison)}% ({playerHealth.GetRemainingLives()} mạng)");
 
@@ -1232,6 +1432,7 @@ public class InventoryManager : MonoBehaviour
 
                 playerHealth.Heal(item.healAmount);
                 item.quantity--;
+                ProjectShrink.Ending.RunHistoryManager.NotifyItemUsed(item.itemId, item.itemName);
                 OnInventoryChanged(item.itemId, 1, false);
 
                 if (item.quantity <= 0)
@@ -1748,15 +1949,19 @@ public class InventoryManager : MonoBehaviour
             (ProjectShrink.Shop.ShopManager.Instance != null && ProjectShrink.Shop.ShopManager.Instance.IsShopOpen)
             || ProjectShrink.Shop.ShopNpcInteractable.IsAnyDialogueOpen
             || ProjectShrink.Shop.WalletHistoryAndExchangeUI.IsWalletOpen
-            || ProjectShrink.UI.InGameSettingsMenu.IsMenuOpen;
+            || ProjectShrink.UI.InGameSettingsMenu.IsMenuOpen
+            || PlayerHealth.IsPlayerDownOrGameOver
+            || (EndingManager.Instance != null && EndingManager.Instance.IsEndingActive);
 
         if (!isInventoryOpen && hideHudForModal) return;
+
+        bool showPickupPopup = !isInventoryOpen && Time.unscaledTime < itemHudShowUntilTime && !string.IsNullOrEmpty(recentPickupItemId);
+        bool showQuickHotbar = !isInventoryOpen && UnityEngine.SceneManagement.SceneManager.GetActiveScene().name.ToLowerInvariant() != "login";
 
         if (!isInventoryOpen)
         {
             ItemPickup.RenderGlobalToastIfNeeded();
-            if (Time.unscaledTime >= itemHudShowUntilTime || string.IsNullOrEmpty(recentPickupItemId)) return;
-            if (Event.current.type != EventType.Repaint) return;
+            if (!showPickupPopup && !showQuickHotbar) return;
         }
 
         EnsureGuiStylesInitialized();
@@ -1770,7 +1975,10 @@ public class InventoryManager : MonoBehaviour
 
         if (!isInventoryOpen)
         {
-            DrawOwnedItemHudSlot(virtualH);
+            if (showPickupPopup && Event.current.type == EventType.Repaint)
+                DrawOwnedItemHudSlot(virtualH);
+            if (showQuickHotbar)
+                DrawQuickUseHotbar3Slots(virtualW, virtualH);
             GUI.matrix = prevMatrix;
             return;
         }
@@ -1921,13 +2129,15 @@ public class InventoryManager : MonoBehaviour
             GUI.Label(new Rect(detailX + 110f, detailY + 14f, detailW - 120f, 40f), sel.itemName, s_selTitleStyle);
             GUI.Label(new Rect(detailX + 110f, detailY + 54f, detailW - 120f, 22f), $"Số lượng: <color=#ffdd44>x{sel.quantity}</color>", s_statStyle);
 
-            string effectLine = sel.itemId == "antidote_serum"
-                ? "Tác dụng: <color=#d884ff>-25% Thanh Độc Tố</color>"
-                : (sel.type == "Weapon"
-                    ? (sel.itemId == "poison_thorn_spear" ? "Sát thương: <color=#55ff88>+25 DMG & Tầm đánh xa</color>" : "Sát thương: <color=#55ff88>+18 DMG</color>")
-                    : (sel.type == "Tool"
-                        ? "<color=#55ddff>Công cụ tiện ích</color>"
-                        : (sel.type == "Material" ? "Loại: <color=#ffcc44>Nguyên liệu Chế Tạo</color>" : $"Hồi phục: <color=#55ff88>+{sel.healAmount} HP</color>")));
+            string effectLine = sel.itemId == "giant_antidote_elixir"
+                ? "Tác dụng: <color=#55ffff>Giải 100% Độc • Hóa Lớn • Mở Good Ending</color>"
+                : (sel.itemId == "antidote_serum"
+                    ? "Tác dụng: <color=#d884ff>-25% Thanh Độc Tố</color>"
+                    : (sel.type == "Weapon"
+                        ? (sel.itemId == "poison_thorn_spear" ? "Sát thương: <color=#55ff88>+25 DMG & Tầm đánh xa</color>" : "Sát thương: <color=#55ff88>+18 DMG</color>")
+                        : (sel.type == "Tool"
+                            ? "<color=#55ddff>Công cụ tiện ích</color>"
+                            : (sel.type == "Material" ? "Loại: <color=#ffcc44>Nguyên liệu Chế Tạo</color>" : $"Hồi phục: <color=#55ff88>+{sel.healAmount} HP</color>"))));
             GUI.Label(new Rect(detailX + 110f, detailY + 76f, detailW - 120f, 22f), effectLine, s_statStyle);
             GUI.Label(new Rect(detailX + 14f, detailY + 106f, detailW - 28f, 120f), sel.description, s_descStyle);
 
@@ -1938,6 +2148,7 @@ public class InventoryManager : MonoBehaviour
             else if (sel.itemId == "torch") actionLabel = isTorchEquipped ? "🏮 TẮT ĐUỐC PHÁT SÁNG" : "🏮 CẦM ĐUỐC PHÁT SÁNG";
             else if (sel.itemId == "backpack") actionLabel = isBackpackEquipped ? "🎒 THÁO BALO (VỀ 12 Ô)" : "🎒 TRANG BỊ BALO (24 Ô)";
             else if (sel.itemId == "ladder") actionLabel = "🪜 ĐẶT THANG LEO XUỐNG ĐẤT";
+            else if (sel.itemId == "giant_antidote_elixir") actionLabel = "✨ UỐNG THUỐC GIẢI ĐỘC HÓA LỚN";
             else if (sel.itemId == "antidote_serum") actionLabel = "🧪 DÙNG GIẢI ĐỘC (-25% ĐỘC)";
             else if (sel.type == "Material") actionLabel = "🔨 ĐƯA VÀO BÀN CHẾ TẠO";
             else if (sel.type == "Consumable") actionLabel = "💊 SỬ DỤNG (+30 HP)";
@@ -2083,6 +2294,7 @@ public class InventoryManager : MonoBehaviour
         if (itemId == "torch") return "🏮";
         if (itemId == "poison_thorn_spear") return "⚔️";
         if (itemId == "stone_hammer") return "🔨";
+        if (itemId == "research_usb") return "💾";
         return "🛍️";
     }
 
@@ -2531,6 +2743,183 @@ public class InventoryManager : MonoBehaviour
         GUI.color = prevCol;
     }
 
+    // =========================================================================
+    // THANH SỬ DỤNG NHANH 3 Ô (QUICK-USE HOTBAR: [1] MÁU | [2] GIẢI ĐỘC | [3] HÓA LỚN)
+    // =========================================================================
+    private static readonly string[] QuickSlotItemIds = new string[]
+    {
+        "health_syringe",
+        "antidote_serum",
+        "giant_antidote_elixir"
+    };
+
+    private static readonly string[] QuickSlotShortLabels = new string[]
+    {
+        "Hồi Máu",
+        "Giải Độc",
+        "Hóa Lớn"
+    };
+
+    private static GUIStyle s_hotbarKeyStyle;
+    private static GUIStyle s_hotbarQtyStyle;
+    private static GUIStyle s_hotbarLabelStyle;
+    private static GUIStyle s_hotbarBadgeStyle;
+
+    public void UseQuickSlot(int slotIndex)
+    {
+        if (slotIndex < 0 || slotIndex >= QuickSlotItemIds.Length) return;
+        string targetId = QuickSlotItemIds[slotIndex];
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].itemId == targetId && items[i].quantity > 0)
+            {
+                UseItemAt(i);
+                return;
+            }
+        }
+
+        GameAudioManager.PlayPuzzleError();
+        if (targetId == "health_syringe")
+        {
+            ItemPickup.ShowToast("💊 Ô [1] trống! Chưa có [Ống Tiêm Sinh Lực] trong túi đồ.");
+        }
+        else if (targetId == "antidote_serum")
+        {
+            ItemPickup.ShowToast("🧪 Ô [2] trống! Chưa có [Huyết Thanh Giải Độc] trong túi đồ.");
+        }
+        else
+        {
+            if (PlayerHealth.usedAntidote)
+                ItemPickup.ShowToast("✨ Bạn đã uống [Thuốc Giải Độc Hóa Lớn] và đã Hóa Lớn (0% Độc)!");
+            else
+                ItemPickup.ShowToast("⚗️ Ô [3] trống! Hãy mở Bàn Chế Tạo [C] để ghép [Thuốc Giải Độc Hóa Lớn] từ 2 công thức nhỏ!");
+        }
+    }
+
+    private void DrawQuickUseHotbar3Slots(float virtualW, float virtualH)
+    {
+        if (s_hotbarKeyStyle == null)
+        {
+            s_hotbarKeyStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 10,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.UpperLeft
+            };
+            s_hotbarKeyStyle.normal.textColor = new Color(1f, 0.88f, 0.35f, 1f);
+
+            s_hotbarQtyStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 11,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.LowerRight
+            };
+            s_hotbarQtyStyle.normal.textColor = Color.white;
+
+            s_hotbarLabelStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 9,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter
+            };
+            s_hotbarLabelStyle.normal.textColor = new Color(0.84f, 0.92f, 0.98f, 0.95f);
+
+            s_hotbarBadgeStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 9,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter
+            };
+            s_hotbarBadgeStyle.normal.textColor = new Color(0.35f, 1f, 0.72f, 1f);
+        }
+
+        const float slotSize = 54f;
+        const float gap = 8f;
+        const float padX = 10f;
+        const float padY = 6f;
+        float barW = padX * 2f + slotSize * 3f + gap * 2f;
+        float barH = padY * 2f + slotSize + 15f;
+        float barX = (virtualW - barW) * 0.5f;
+        float barY = virtualH - barH - 12f;
+
+        Color prevCol = GUI.color;
+        Color prevBg = GUI.backgroundColor;
+
+        // Nền thanh 3 ô
+        GUI.color = new Color(0.05f, 0.08f, 0.13f, 0.88f);
+        GUI.DrawTexture(new Rect(barX, barY, barW, barH), Texture2D.whiteTexture);
+        GUI.color = new Color(0.24f, 0.55f, 0.72f, 0.65f);
+        GUI.DrawTexture(new Rect(barX, barY, barW, 2f), Texture2D.whiteTexture);
+        GUI.DrawTexture(new Rect(barX, barY + barH - 2f, barW, 2f), Texture2D.whiteTexture);
+
+        for (int s = 0; s < 3; s++)
+        {
+            string itemId = QuickSlotItemIds[s];
+            int qty = GetItemCount(itemId);
+            bool hasItem = qty > 0;
+            bool isGiantDone = (s == 2 && PlayerHealth.usedAntidote);
+
+            float sx = barX + padX + s * (slotSize + gap);
+            float sy = barY + padY;
+            Rect slotRect = new Rect(sx, sy, slotSize, slotSize);
+
+            // Khung ô
+            GUI.color = hasItem
+                ? (s == 2 ? new Color(0.10f, 0.24f, 0.34f, 0.96f) : new Color(0.10f, 0.16f, 0.24f, 0.95f))
+                : new Color(0.07f, 0.09f, 0.13f, 0.80f);
+            GUI.DrawTexture(slotRect, Texture2D.whiteTexture);
+
+            // Viền ô
+            Color borderCol = isGiantDone
+                ? new Color(0.25f, 0.95f, 0.62f, 0.95f)
+                : (hasItem
+                    ? (s == 2 ? new Color(0.98f, 0.82f, 0.20f, 0.95f) : new Color(0.32f, 0.78f, 0.95f, 0.85f))
+                    : new Color(0.28f, 0.34f, 0.42f, 0.55f));
+            GUI.color = borderCol;
+            GUI.DrawTexture(new Rect(sx, sy, slotSize, 1.5f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(sx, sy + slotSize - 1.5f, slotSize, 1.5f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(sx, sy, 1.5f, slotSize), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(sx + slotSize - 1.5f, sy, 1.5f, slotSize), Texture2D.whiteTexture);
+
+            // Icon item (mờ đi nếu số lượng = 0)
+            Texture2D iconTex = GetItemIconTexture(itemId);
+            if (iconTex != null)
+            {
+                GUI.color = hasItem ? Color.white : new Color(1f, 1f, 1f, 0.26f);
+                GUI.DrawTexture(new Rect(sx + 8f, sy + 8f, slotSize - 16f, slotSize - 16f), iconTex, ScaleMode.ScaleToFit, true);
+            }
+
+            // Phím tắt [1] [2] [3]
+            GUI.color = Color.white;
+            GUI.Label(new Rect(sx + 3f, sy + 1f, 22f, 16f), $"[{s + 1}]", s_hotbarKeyStyle);
+
+            // Số lượng hoặc trạng thái Đã Hóa Lớn
+            if (hasItem)
+            {
+                GUI.Label(new Rect(sx, sy + slotSize - 17f, slotSize - 4f, 16f), $"x{qty}", s_hotbarQtyStyle);
+            }
+            else if (isGiantDone)
+            {
+                GUI.Label(new Rect(sx, sy + slotSize - 16f, slotSize, 15f), "✓ LỚN", s_hotbarBadgeStyle);
+            }
+
+            // Nhãn tên ngắn dưới ô
+            string label = isGiantDone ? "✓ Hóa Lớn" : QuickSlotShortLabels[s];
+            GUI.Label(new Rect(sx - 4f, sy + slotSize + 1f, slotSize + 8f, 14f), label, isGiantDone ? s_hotbarBadgeStyle : s_hotbarLabelStyle);
+
+            // Cho phép click chuột trực tiếp vào ô để sử dụng
+            GUI.backgroundColor = Color.clear;
+            if (GUI.Button(slotRect, GUIContent.none, GUIStyle.none))
+            {
+                UseQuickSlot(s);
+            }
+        }
+
+        GUI.backgroundColor = prevBg;
+        GUI.color = prevCol;
+    }
+
     /// <summary>Gợi ý công dụng + phím tắt phù hợp với đúng loại vật phẩm vừa nhặt.</summary>
     static void GetPickupHudHintLines(string itemId, out string line2, out string line3)
     {
@@ -2538,11 +2927,23 @@ public class InventoryManager : MonoBehaviour
         {
             case "health_syringe":
                 line2 = "💊 Vật phẩm Hồi phục (+30 HP)";
-                line3 = "⌨️ Nhấn [H] hồi máu nhanh  •  [B] Túi Đồ";
+                line3 = "⌨️ Nhấn [1] hoặc [H] hồi máu nhanh  •  [B] Túi Đồ";
                 break;
             case "antidote_serum":
-                line2 = "🧪 Huyết Thanh Giải Độc (-45% Độc tố)";
-                line3 = "⌨️ Nhấn [V] giải độc nhanh  •  [B] Túi Đồ";
+                line2 = "🧪 Huyết Thanh Giải Độc (-25% Độc tố)";
+                line3 = "⌨️ Nhấn [2] hoặc [V] giải độc nhanh  •  [B] Túi Đồ";
+                break;
+            case "antidote_essence":
+                line2 = "🧬 Nguyên liệu 1/2 (Tinh Chất Kháng Độc)";
+                line3 = "⌨️ Mở Bàn Chế Tạo [C] ghép Thuốc Giải Độc Hóa Lớn";
+                break;
+            case "growth_catalyst":
+                line2 = "⚗️ Nguyên liệu 2/2 (Dung Dịch Phóng Đại Nano)";
+                line3 = "⌨️ Mở Bàn Chế Tạo [C] ghép Thuốc Giải Độc Hóa Lớn";
+                break;
+            case "giant_antidote_elixir":
+                line2 = "✨ Thuốc Giải Độc Hóa Lớn (0% Độc • Hóa Lớn • Good Ending)";
+                line3 = "⌨️ Nhấn [3] để uống ngay  •  Hoặc mở Túi Đồ [B]";
                 break;
             case "stone_hammer":
                 line2 = "🔨 Vũ khí cận chiến";
@@ -3247,10 +3648,15 @@ public class InventoryManager : MonoBehaviour
             updatedCount++;
         }
 
-        // Xóa các công thức đã bị xóa trên Admin Web
+        // Xóa các công thức đã bị xóa trên Admin Web (bảo vệ 3 công thức cốt truyện Thuốc Giải Độc Hóa Lớn nếu DB chưa seed)
         if (activeRecipeIds.Count > 0)
         {
-            AllRecipes.RemoveAll(r => !string.IsNullOrEmpty(r.recipeId) && !activeRecipeIds.Contains(r.recipeId));
+            AllRecipes.RemoveAll(r =>
+                !string.IsNullOrEmpty(r.recipeId)
+                && !activeRecipeIds.Contains(r.recipeId)
+                && r.recipeId != "RECIPE_ANTIDOTE_ESSENCE"
+                && r.recipeId != "RECIPE_GROWTH_CATALYST"
+                && r.recipeId != "RECIPE_GIANT_ANTIDOTE_ELIXIR");
         }
 
         if (logSuccess)

@@ -56,6 +56,7 @@ public class PlayerController : MonoBehaviour
     private float lastDodgeTime = -10f;
     private float footstepTimer = 0f;
     private float ladderStepTimer = 0f;
+    private float airborneStartTime = -10f;
 
     [Header("7. Tầm Đánh Quái (Attack Range)")]
     public float bareHandHitRange = 0.30f;
@@ -186,15 +187,152 @@ public class PlayerController : MonoBehaviour
 
         if (lockToGroundY && !overrideRoomBounds)
             groundY = transform.position.y;
+
+        if (PlayerHealth.usedAntidote)
+        {
+            TransformToOriginalSize(false);
+        }
+    }
+
+    public bool IsGiantRestored { get; private set; } = false;
+    private float giantScaleMultiplier = 1f;
+    private const float RestoredGiantMultiplier = 2.15f;
+    private Coroutine giantTransformCoroutine;
+    private float baseCapsuleHeight = -1f;
+    private float baseCapsuleRadius = -1f;
+    private Vector3 baseCapsuleCenter;
+    private bool hasCachedColliderDefaults = false;
+
+    public Vector3 GetBaseShrunkScale()
+    {
+        return DefaultBaseLocalScale * Mathf.Max(0.25f, worldScaleMultiplier);
+    }
+
+    private void CacheColliderDefaultsIfNeeded()
+    {
+        if (hasCachedColliderDefaults) return;
+        hasCachedColliderDefaults = true;
+        var cc = GetComponent<CharacterController>();
+        if (cc != null)
+        {
+            baseCapsuleHeight = cc.height;
+            baseCapsuleRadius = cc.radius;
+            baseCapsuleCenter = cc.center;
+            return;
+        }
+        var cap = GetComponent<CapsuleCollider>();
+        if (cap != null)
+        {
+            baseCapsuleHeight = cap.height;
+            baseCapsuleRadius = cap.radius;
+            baseCapsuleCenter = cap.center;
+        }
+    }
+
+    private void ApplyColliderAndBoundsForScale(float totalMul)
+    {
+        playerRadius = 0.025f * totalMul;
+        playerHeight = 0.068f * totalMul;
+        minEnemySeparation = 0.085f * totalMul;
+
+        CacheColliderDefaultsIfNeeded();
+        if (baseCapsuleHeight > 0f)
+        {
+            float ratio = Mathf.Max(1f, giantScaleMultiplier);
+            var cc = GetComponent<CharacterController>();
+            if (cc != null)
+            {
+                cc.height = baseCapsuleHeight * ratio;
+                cc.radius = baseCapsuleRadius * ratio;
+                cc.center = new Vector3(baseCapsuleCenter.x, baseCapsuleCenter.y * ratio, baseCapsuleCenter.z);
+            }
+            var cap = GetComponent<CapsuleCollider>();
+            if (cap != null)
+            {
+                cap.height = baseCapsuleHeight * ratio;
+                cap.radius = baseCapsuleRadius * ratio;
+                cap.center = new Vector3(baseCapsuleCenter.x, baseCapsuleCenter.y * ratio, baseCapsuleCenter.z);
+            }
+        }
     }
 
     public void ApplyWorldScale(float multiplier)
     {
         worldScaleMultiplier = Mathf.Max(0.25f, multiplier);
-        transform.localScale = DefaultBaseLocalScale * worldScaleMultiplier;
-        playerRadius = 0.025f * worldScaleMultiplier;
-        playerHeight = 0.068f * worldScaleMultiplier;
-        minEnemySeparation = 0.085f * worldScaleMultiplier;
+        if (PlayerHealth.usedAntidote)
+        {
+            IsGiantRestored = true;
+            giantScaleMultiplier = RestoredGiantMultiplier;
+        }
+        else
+        {
+            IsGiantRestored = false;
+            giantScaleMultiplier = 1f;
+        }
+
+        float totalMul = worldScaleMultiplier * giantScaleMultiplier;
+        transform.localScale = DefaultBaseLocalScale * totalMul;
+        ApplyColliderAndBoundsForScale(totalMul);
+    }
+
+    /// <summary>
+    /// Biến đổi nhân vật hóa lớn trở về kích thước nguyên bản khi uống Thuốc Giải Độc Hóa Lớn:
+    /// Cập nhật mượt localScale, bán kính/chiều cao va chạm (collider) và giữ chân bám đúng mặt sàn.
+    /// </summary>
+    public void TransformToOriginalSize(bool animated = true)
+    {
+        IsGiantRestored = true;
+        if (giantTransformCoroutine != null)
+        {
+            StopCoroutine(giantTransformCoroutine);
+            giantTransformCoroutine = null;
+        }
+
+        if (!animated || !gameObject.activeInHierarchy)
+        {
+            giantScaleMultiplier = RestoredGiantMultiplier;
+            float totalMul = worldScaleMultiplier * giantScaleMultiplier;
+            transform.localScale = DefaultBaseLocalScale * totalMul;
+            ApplyColliderAndBoundsForScale(totalMul);
+            return;
+        }
+
+        giantTransformCoroutine = StartCoroutine(TransformToOriginalSizeCoroutine());
+    }
+
+    private System.Collections.IEnumerator TransformToOriginalSizeCoroutine()
+    {
+        float startMul = giantScaleMultiplier;
+        float targetMul = RestoredGiantMultiplier;
+        float duration = 1.15f;
+        float elapsed = 0f;
+
+        while (elapsed < duration)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            float smooth = Mathf.SmoothStep(0f, 1f, t);
+            float pulse = 1f + Mathf.Sin(elapsed * 16f) * 0.04f * (1f - t);
+
+            giantScaleMultiplier = Mathf.Lerp(startMul, targetMul, smooth);
+            float totalMul = worldScaleMultiplier * giantScaleMultiplier;
+            transform.localScale = DefaultBaseLocalScale * (totalMul * pulse);
+            ApplyColliderAndBoundsForScale(totalMul);
+
+            if (lockToGroundY && transform.position.y < groundY)
+            {
+                Vector3 pos = transform.position;
+                pos.y = groundY;
+                transform.position = pos;
+            }
+            yield return null;
+        }
+
+        giantScaleMultiplier = targetMul;
+        float finalMul = worldScaleMultiplier * giantScaleMultiplier;
+        transform.localScale = DefaultBaseLocalScale * finalMul;
+        ApplyColliderAndBoundsForScale(finalMul);
+        giantTransformCoroutine = null;
     }
 
     public void ForceIdleState()
@@ -390,7 +528,8 @@ public class PlayerController : MonoBehaviour
             isGrounded = false;
             isOnLadder = false;
             isClimbingLadder = false;
-            GameAudioManager.PlayJump();
+            airborneStartTime = Time.time;
+            GameAudioManager.PlayJump(IsGiantRestored);
 
             if (animator != null)
             {
@@ -425,7 +564,8 @@ public class PlayerController : MonoBehaviour
                     characterController.Move(vMove);
                     if (characterController.isGrounded || transform.position.y <= groundY)
                     {
-                        if (verticalVelocity < -0.15f) GameAudioManager.PlayLand();
+                        if (verticalVelocity < -0.55f && Time.time - airborneStartTime >= 0.22f)
+                            GameAudioManager.PlayLand(Mathf.Abs(verticalVelocity), IsGiantRestored);
                         verticalVelocity = 0f;
                         isGrounded = true;
                     }
@@ -435,7 +575,8 @@ public class PlayerController : MonoBehaviour
                     transform.position += vMove;
                     if (transform.position.y <= groundY)
                     {
-                        if (verticalVelocity < -0.15f) GameAudioManager.PlayLand();
+                        if (verticalVelocity < -0.55f && Time.time - airborneStartTime >= 0.22f)
+                            GameAudioManager.PlayLand(Mathf.Abs(verticalVelocity), IsGiantRestored);
                         Vector3 p = transform.position;
                         p.y = groundY;
                         transform.position = p;

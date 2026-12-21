@@ -92,11 +92,19 @@ public class LoginUIController : MonoBehaviour
         if (btnVerifyOtp != null) btnVerifyOtp.onClick.AddListener(OnVerifyOtpClicked);
         if (btnBackToLoginFromOtp != null) btnBackToLoginFromOtp.onClick.AddListener(() => SwitchPanel(panelLogin));
 
-        // Mặc định hiện Form Đăng nhập
-        SwitchPanel(panelLogin);
+        // Mặc định hiện Form Đăng nhập (trừ khi vừa quay về Menu chính sau khi xong game)
+        if (ProjectShrink.Ending.RunHistoryUI.IsPostGameMainMenuActive)
+        {
+            SwitchPanel(null, keepStatus: true);
+            SetStatus("Hoàn thành chiến dịch! Chọn Chơi Mới hoặc xem Lịch Sử Lượt Chơi.", StatusTone.Success);
+        }
+        else
+        {
+            SwitchPanel(panelLogin);
+            SetStatus("Sẵn sàng kết nối máy chủ Project Shrink.", StatusTone.Neutral);
+        }
         ShowLoading(false);
         EnsureLoginEventSystem();
-        SetStatus("Sẵn sàng kết nối máy chủ Project Shrink.", StatusTone.Neutral);
     }
 
     private static TMP_InputField CloneInputField(TMP_InputField source, Transform parent, string newName)
@@ -186,6 +194,23 @@ public class LoginUIController : MonoBehaviour
         }
 
         UpdateOtpButtonsCooldownUi();
+
+        bool overlayBlocking = ProjectShrink.Ending.RunHistoryUI.IsPostGameMainMenuActive
+                               || ProjectShrink.Ending.RunHistoryUI.IsHistoryOpen;
+        if (overlayBlocking)
+        {
+            if (panelLogin != null && panelLogin.activeSelf) panelLogin.SetActive(false);
+            if (panelRegister != null && panelRegister.activeSelf) panelRegister.SetActive(false);
+            if (panelOtp != null && panelOtp.activeSelf) panelOtp.SetActive(false);
+            return;
+        }
+
+        if ((panelLogin == null || !panelLogin.activeSelf)
+            && (panelRegister == null || !panelRegister.activeSelf)
+            && (panelOtp == null || !panelOtp.activeSelf))
+        {
+            SwitchPanel(panelLogin, keepStatus: true);
+        }
 
         if (InputCompat.GetKeyDown(KeyCode.Return) || InputCompat.GetKeyDown(KeyCode.KeypadEnter))
         {
@@ -1246,6 +1271,18 @@ public class LoginUIController : MonoBehaviour
         if (btnRegSendOtp != null) btnRegSendOtp.interactable = !isLoading && (Time.unscaledTime >= regOtpCooldownEndTime);
         if (btnSendOtp != null) btnSendOtp.interactable = !isLoading && (Time.unscaledTime >= resetOtpCooldownEndTime);
         if (btnVerifyOtp != null) btnVerifyOtp.interactable = !isLoading;
+    }
+
+    public void StartCampaignFromMainMenu()
+    {
+        SwitchPanel(null, keepStatus: true);
+        BeginFastSceneTransition();
+    }
+
+    public void ShowLoginFormFromMainMenu()
+    {
+        SwitchPanel(panelLogin);
+        SetStatus("Sẵn sàng kết nối máy chủ Project Shrink.", StatusTone.Neutral);
     }
 
     private void BeginFastSceneTransition()

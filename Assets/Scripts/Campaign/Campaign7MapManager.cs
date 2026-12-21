@@ -380,6 +380,7 @@ namespace ProjectShrink.Campaign
             showMapVictoryModal = true;
             readyNextSceneName = "Map5";
             readyNextDisplayName = "Map 5: Phòng An Ninh & Bẫy Laser";
+            ProjectShrink.Ending.RunHistoryManager.MarkMapCompleted(4);
             GameAudioManager.PlayMapVictory();
         }
 
@@ -418,6 +419,7 @@ namespace ProjectShrink.Campaign
                 showMapVictoryModal = true;
                 readyNextSceneName = "Map6";
                 readyNextDisplayName = "Map 6: Phòng Nghiên Cứu Huyết Thanh";
+                ProjectShrink.Ending.RunHistoryManager.MarkMapCompleted(5);
                 GameAudioManager.PlayMapVictory();
             }
 
@@ -575,7 +577,11 @@ namespace ProjectShrink.Campaign
 
         private void OnGUI()
         {
-            if (IsLoginOrAuthScene() || (PlayerHealth.IsPlayerDownOrGameOver && !isLoadingScene)) return;
+            if (IsLoginOrAuthScene()
+                || (PlayerHealth.IsPlayerDownOrGameOver && !isLoadingScene)
+                || ProjectShrink.Ending.RunHistoryUI.IsHistoryOpen
+                || (EndingManager.Instance != null && EndingManager.Instance.IsEndingActive))
+                return;
             if (isLoadingScene && Event.current.type != EventType.Repaint) return;
             EnsureStyles();
 

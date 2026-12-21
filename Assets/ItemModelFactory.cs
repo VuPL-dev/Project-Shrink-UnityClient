@@ -28,13 +28,14 @@ public static class ItemModelFactory
     public const string IdStoneHammer = "stone_hammer";
     public const string IdGoldCoin = "gold_coin";
     public const string IdAntidote = "antidote_serum";
+    public const string IdResearchUsb = "research_usb";
 
     public static readonly string[] AllModelIds =
     {
         IdSpiderSilk, IdPoisonThorn, IdLongBone, IdPoisonSpear,
         IdWood, IdStick, IdRope, IdCloth, IdStone, IdCoal,
         IdTorch, IdLadder, IdBackpack, IdStoneHammer,
-        IdGoldCoin, IdAntidote
+        IdGoldCoin, IdAntidote, IdResearchUsb
     };
 
     private static Shader litShader;
@@ -568,6 +569,7 @@ public static class ItemModelFactory
             case IdStoneHammer: return BuildStoneHammer();
             case IdGoldCoin: return BuildGoldCoin();
             case IdAntidote: return BuildAntidoteSerum();
+            case IdResearchUsb: return BuildResearchUsb();
             case "serum_vial": return BuildSerumVial(0);
             case "catalyst_core": return BuildCatalystCore();
             default: return null;
@@ -1065,6 +1067,21 @@ public static class ItemModelFactory
         return root;
     }
 
+    /// <summary>USB Dữ Liệu Nghiên Cứu (research_usb)</summary>
+    public static GameObject BuildResearchUsb()
+    {
+        GameObject root = new GameObject("Item_ResearchUsb");
+        Material bodyMat = MakeMat(new Color(0.12f, 0.16f, 0.24f), 0.50f);
+        Material trimMat = MakeMat(new Color(0.76f, 0.82f, 0.90f), 0.72f);
+        Material glowCyan = MakeMat(new Color(0.18f, 0.92f, 1.0f), 0.65f, 0.55f);
+
+        Box(root.transform, "UsbBody", bodyMat, new Vector3(0f, -0.06f, 0f), Vector3.zero, new Vector3(0.28f, 0.48f, 0.12f));
+        Box(root.transform, "UsbConnector", trimMat, new Vector3(0f, 0.27f, 0f), Vector3.zero, new Vector3(0.20f, 0.18f, 0.08f));
+        Box(root.transform, "UsbLedStrip", glowCyan, new Vector3(0f, -0.04f, 0.066f), Vector3.zero, new Vector3(0.14f, 0.28f, 0.02f));
+        Ring(root.transform, "KeyRing", trimMat, new Vector3(0f, -0.34f, 0f), new Vector3(90f, 0f, 0f), 0.08f, 0.018f);
+        return root;
+    }
+
     /// <summary>Góc nằm nghỉ (trên mặt đất) và kích cỡ thực tế trong phòng cho từng vật phẩm rơi ra</summary>
     public static void GetWorldPose(string itemId, out Vector3 restEuler, out float worldSize)
     {
@@ -1086,6 +1103,7 @@ public static class ItemModelFactory
             case IdStoneHammer: restEuler = new Vector3(0f, 0f, 65f); worldSize = 0.056f; break;
             case IdGoldCoin: restEuler = new Vector3(0f, 0f, 0f); worldSize = 0.044f; break;
             case IdAntidote: restEuler = new Vector3(0f, 0f, 25f); worldSize = 0.046f; break;
+            case IdResearchUsb: restEuler = new Vector3(90f, 20f, 0f); worldSize = 0.048f; break;
             default: restEuler = new Vector3(0f, 0f, 70f); worldSize = 0.050f; break;
         }
     }
@@ -1123,6 +1141,7 @@ public static class ItemModelFactory
             case IdStoneHammer: c = new Color(0.60f, 0.65f, 0.70f); break;
             case IdGoldCoin: c = new Color(0.84f, 0.89f, 0.96f); break;
             case IdAntidote: c = new Color(0.24f, 0.96f, 0.68f); break;
+            case IdResearchUsb: c = new Color(0.18f, 0.92f, 1.0f); break;
             case "serum_vial": c = new Color(0.25f, 0.88f, 1.0f); break;
             case "catalyst_core": c = new Color(0.32f, 1.0f, 0.75f); break;
         }
@@ -1219,6 +1238,7 @@ public static class ItemModelFactory
             case IdStoneHammer: model.transform.rotation = Quaternion.Euler(0f, 0f, -45f); break;
             case IdGoldCoin: model.transform.rotation = Quaternion.Euler(15f, -25f, 0f); break;
             case IdAntidote: model.transform.rotation = Quaternion.Euler(12f, -20f, -25f); break;
+            case IdResearchUsb: model.transform.rotation = Quaternion.Euler(18f, -32f, -24f); break;
             default: model.transform.rotation = Quaternion.Euler(0f, 0f, -42f); break;
         }
 

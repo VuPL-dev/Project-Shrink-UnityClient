@@ -221,6 +221,7 @@ public class Map7QuestManager : MonoBehaviour
         missions.Add(new MissionState("MS_ROOM7_POWER_NODES", "Khởi động 3 Trạm Năng Lượng Phụ", "PUZZLE", 3));
         missions.Add(new MissionState("MS_ROOM7_FINAL_BOSS", "Đánh bại Thủ Lĩnh Đột Biến (Final Boss)", "KILL_ENEMY", 1));
         missions.Add(new MissionState("MS_ROOM7_ACTIVATE_MACHINE", "Kích hoạt Máy Phục Hồi Kích Thước", "PUZZLE", 1));
+        missions.Add(new MissionState("MS_ROOM7_COLLECT_USB", "Thu thập USB Dữ Liệu Nghiên Cứu (Mở khóa True Ending)", "COLLECT_ITEM", 1));
 
         activeMissionIndex = 0;
         questFullyCompleted = false;
@@ -359,11 +360,17 @@ public class Map7QuestManager : MonoBehaviour
     private void PlayReactorAmbientMusic()
     {
         if (bgmSource != null && bgmSource.isPlaying) bgmSource.Stop();
+        GameAudioManager.PlayGameplayBgm(Map7AudioHelper.GetReactorAmbientClip(), channelScale: 0.36f, fadeSec: 0.50f);
     }
 
     private void PlayBossBattleMusic(bool phase2Intensified)
     {
         if (bgmSource != null && bgmSource.isPlaying) bgmSource.Stop();
+        GameAudioManager.PlayGameplayBgm(
+            Map7AudioHelper.GetBossBattleClip(),
+            channelScale: phase2Intensified ? 0.56f : 0.46f,
+            fadeSec: 0.35f
+        );
     }
 
     private void LoadEnemyAndItemTemplates()
@@ -1046,6 +1053,23 @@ public class Map7QuestManager : MonoBehaviour
         if (PlayerController.Instance == null) return;
         Vector3 playerPos = PlayerController.Instance.transform.position;
 
+        // Đồng bộ cờ thu thập USB Dữ Liệu Nghiên Cứu (Mục 3)
+        if (InventoryManager.Instance != null &&
+            InventoryManager.Instance.HasItem(ItemModelFactory.IdResearchUsb, 1))
+        {
+            if (missions.Count > 4 && !missions[4].isCompleted)
+            {
+                missions[4].currentCount = 1;
+                missions[4].isCompleted = true;
+            }
+            if (PlayerPrefs.GetInt("PS_USB_COLLECTED", 0) == 0)
+            {
+                PlayerPrefs.SetInt("PS_USB_COLLECTED", 1);
+                PlayerPrefs.Save();
+                ItemPickup.ShowToast("💾 Hoàn thành mục tiêu: [USB Dữ Liệu Nghiên Cứu] — Đã mở khóa True Ending!");
+            }
+        }
+
         if (InputCompat.GetKeyDown(KeyCode.E))
         {
             TryHandleContextualInteract(playerPos);
@@ -1391,6 +1415,13 @@ public class Map7QuestManager : MonoBehaviour
         Material readyMat = ItemModelFactory.MakeMat(new Color(0.20f, 0.52f, 0.36f), 0.35f, 0.26f);
         if (terminalScreenRenderer != null) terminalScreenRenderer.sharedMaterial = readyMat;
         if (terminalBeaconRenderer != null) terminalBeaconRenderer.sharedMaterial = readyMat;
+
+        // Rơi item cốt lõi USB Dữ Liệu Nghiên Cứu gần bệ Máy Trung Tâm để người chơi nhặt xét 4 Ending
+        Vector3 usbDropPos = sizeRestorerMachineRoot != null
+            ? sizeRestorerMachineRoot.position + new Vector3(0.18f, 0.02f, -0.18f)
+            : new Vector3(0f, 0.02f, 0f);
+        ItemPickup.CreateWorldDropById(ItemModelFactory.IdResearchUsb, usbDropPos);
+        ItemPickup.ShowToast("💾 Boss rơi [USB Dữ Liệu Nghiên Cứu] gần Máy Trung Tâm! Hãy nhặt USB trước khi kích hoạt máy.");
     }
 
     private void HandleAnyEnemyKilledInRoom7(EnemyAI killed)
@@ -1420,6 +1451,11 @@ public class Map7QuestManager : MonoBehaviour
         {
             ItemPickup.ShowToast("⚔️ Thủ Lĩnh Đột Biến đang phong tỏa bảng điều khiển! Hãy tiêu diệt Boss trước!");
             return;
+        }
+
+        if (!PlayerHealth.usedAntidote)
+        {
+            ItemPickup.ShowToast("🧪 Lưu ý: Bạn chưa uống [Thuốc Giải Độc Hóa Lớn] — kích hoạt ngay sẽ vào nhánh Ending khác!");
         }
 
         if (codeLockPuzzleUI != null)
@@ -1452,6 +1488,7 @@ public class Map7QuestManager : MonoBehaviour
     {
         StopAllCoroutines();
         PlayerPrefs.DeleteKey(PREFS_KEY_COMPLETED);
+        PlayerPrefs.DeleteKey("PS_USB_COLLECTED");
         PlayerPrefs.Save();
 
         if (powerNodePuzzleUI != null) powerNodePuzzleUI.ClosePuzzle();

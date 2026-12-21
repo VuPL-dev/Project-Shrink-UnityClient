@@ -173,6 +173,7 @@ namespace ProjectShrink.UI
         private static bool IsAnyOtherModalActive()
         {
             if (PlayerHealth.IsPlayerDownOrGameOver) return true;
+            if (ProjectShrink.Ending.RunHistoryUI.IsHistoryOpen) return true;
             if (EndingManager.Instance != null && EndingManager.Instance.IsEndingActive) return true;
             if (ShopManager.Instance != null && ShopManager.Instance.IsShopOpen) return true;
             if (ShopNpcInteractable.IsAnyDialogueOpen) return true;
@@ -271,6 +272,7 @@ namespace ProjectShrink.UI
         private static bool IsAnyOtherModalActiveExceptLockFlag()
         {
             if (PlayerHealth.IsPlayerDownOrGameOver) return true;
+            if (ProjectShrink.Ending.RunHistoryUI.IsHistoryOpen) return true;
             if (EndingManager.Instance != null && EndingManager.Instance.IsEndingActive) return true;
             if (ShopManager.Instance != null && ShopManager.Instance.IsShopOpen) return true;
             if (ShopNpcInteractable.IsAnyDialogueOpen) return true;
@@ -625,13 +627,19 @@ namespace ProjectShrink.UI
             }
 
             GUI.backgroundColor = new Color(0.22f, 0.56f, 0.86f, 1f);
-            if (GUI.Button(new Rect(x + 252f, y, 140f, 28f), "🔔 Nghe thử SFX", s_btnStyle))
+            if (GUI.Button(new Rect(x + 252f, y, 112f, 28f), "🔔 Thử SFX", s_btnStyle))
             {
                 GameAudioManager.PlayTestSfx();
             }
 
+            GUI.backgroundColor = new Color(0.46f, 0.38f, 0.82f, 1f);
+            if (GUI.Button(new Rect(x + 370f, y, 118f, 28f), "🎵 Thử Nhạc Nền", s_btnStyle))
+            {
+                GameAudioManager.PlayTestBgmSample();
+            }
+
             GUI.backgroundColor = new Color(0.32f, 0.38f, 0.46f, 1f);
-            if (GUI.Button(new Rect(x + w - 125f, y, 125f, 28f), "↺ Mặc định", s_btnStyle))
+            if (GUI.Button(new Rect(x + w - 102f, y, 102f, 28f), "↺ Mặc định", s_btnStyle))
             {
                 muted = false;
                 masterVol = 1.0f;
@@ -684,7 +692,7 @@ namespace ProjectShrink.UI
             y += 42f;
 
             GUI.Label(new Rect(x, y, w, 34f),
-                "💡 Mọi thay đổi âm lượng được lưu tự động và giữ nguyên khi chuyển qua cả 7 Map.",
+                "💡 Mọi kênh BGM (Nhạc nền / Ending / Lose) & SFX (Nhảy / Checkpoint / Độc / Thuốc / USB) đồng bộ tức thì và giữ nguyên qua 7 Map.",
                 s_mutedStyle);
         }
 

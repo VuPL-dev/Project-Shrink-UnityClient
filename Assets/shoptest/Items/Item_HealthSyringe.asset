@@ -16,7 +16,7 @@ MonoBehaviour:
   displayName: "\u1ED0ng Ti\xEAm Sinh L\u1EF1c"
   description: "H\u1ED3i ph\u1EE5c ngay +30 HP cho nh\xE2n v\u1EADt (Ph\xEDm t\u1EAFt nhanh: H)."
   category: 0
-  icon: {fileID: 6018142621175961826, guid: e41e9bb1b7cea594a9c272299e7f9aae, type: 3}
+  icon: {fileID: 0}
   buyPrice: 25
   sellPrice: 10
   bundleQuantity: 1
