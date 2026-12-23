@@ -114,6 +114,7 @@ namespace ProjectShrink.Shop
             public int amount;
             public string description;
             public string packageId;
+            public string source;
         }
 
         [Serializable]
@@ -137,6 +138,7 @@ namespace ProjectShrink.Shop
             public string status;
             public string checkoutUrl;
             public string qrCode;
+            public bool isDemoOrder;
         }
 
         public void CreatePaymentOrder(
@@ -285,7 +287,8 @@ namespace ProjectShrink.Shop
                 orderCode = orderCode,
                 amount = pkg.priceVnd,
                 description = description,
-                packageId = pkg.packageId
+                packageId = pkg.packageId,
+                source = "GAME"
             };
 
             string json = JsonUtility.ToJson(payload);
@@ -441,7 +444,7 @@ namespace ProjectShrink.Shop
                 checkoutUrl = d.checkoutUrl,
                 qrCodeRaw = d.qrCode,
                 status = string.IsNullOrWhiteSpace(d.status) ? "PENDING" : d.status.ToUpperInvariant(),
-                isDemoOrder = false
+                isDemoOrder = d.isDemoOrder
             };
         }
 
